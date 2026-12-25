@@ -682,7 +682,7 @@ function normalizeActiveCounts(input = {}) {
   };
 }
 
-async function scanBitmap(bitmap, preferredOrientation = null, requestedCounts = null) {
+async function scanBitmap(bitmap, preferredOrientation = null, requestedCounts = null, requestedAnswerKeys = null) {
   const activeCounts = normalizeActiveCounts(requestedCounts || {});
   // A camera capture explicitly passes 0 and is never rotated. Uploaded image
   // batches without a preferred orientation retain automatic orientation
@@ -762,6 +762,7 @@ async function scanBitmap(bitmap, preferredOrientation = null, requestedCounts =
   const answers = { sbd, examCode, p1, p1Status, p2, p2Status, p3, p3Status, p3Meta,
     idStates: { sbd: sbdDigits.map(d => d.status), code: codeDigits.map(d => d.status) },
     diagnostics: { markerCount: best.markers.length, outerFiducials: fiducials.length, localAnchors: offsets.length, localAnchorGroups: groupCounts, activeCounts, orientation: best.angle, sharpness: Math.round(analyzeBlur(gray, w, h)) } };
+  const expectedKey = requestedAnswerKeys && requestedAnswerKeys[examCode] ? requestedAnswerKeys[examCode] : null;
 
   const canvas = new OffscreenCanvas(w, h);
   const ctx = canvas.getContext('2d');
@@ -769,6 +770,20 @@ async function scanBitmap(bitmap, preferredOrientation = null, requestedCounts =
   const drawBubble = (x, y, color, r = 10) => {
     ctx.beginPath(); ctx.arc(x * SX, y * SY, r, 0, Math.PI * 2);
     ctx.strokeStyle = color; ctx.lineWidth = 2.3; ctx.stroke();
+  };
+  const drawWrongX = (x, y, r = 7.2) => {
+    ctx.save();
+    ctx.strokeStyle = '#8b35c9'; ctx.lineWidth = 3.2; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo((x - r) * SX, (y - r) * SY); ctx.lineTo((x + r) * SX, (y + r) * SY);
+    ctx.moveTo((x + r) * SX, (y - r) * SY); ctx.lineTo((x - r) * SX, (y + r) * SY);
+    ctx.stroke(); ctx.restore();
+  };
+  const expectedTrue = value => ['Đ', 'D', 'TRUE', 'T', '1'].includes(String(value ?? '').trim().toUpperCase());
+  const parseComparable = value => {
+    const raw = String(value ?? '').trim().replace(/[−–—﹣]/g, '-').replace(/,/g, '.').replace(/\s/g, '');
+    if (!/^-?\d+(?:\.\d+)?$/.test(raw)) return null;
+    const number = Number(raw);
+    return Number.isFinite(number) ? number : null;
   };
   // Only the selected bubble is green; other alternatives stay neutral.
   const colorFor = status => status === 'RESIDUE' || status === 'UNCERTAIN' ? '#e58a18'
@@ -797,29 +812,49 @@ async function scanBitmap(bitmap, preferredOrientation = null, requestedCounts =
   for (let q = 0; q < activeCounts.p1; q++) {
     const b = Math.floor(q / 10), r = q % 10;
     for (let c = 0; c < 4; c++) drawBubble(P1_X[b][c], P1_Y[r], p1Status[q] === 'MARKED' && p1[q] === 'ABCD'[c] ? '#16834a' : colorFor(p1Status[q]), 10);
+    const expected = String(expectedKey?.p1?.[q] ?? '').trim().toUpperCase();
+    const selected = String(p1[q] ?? '').toUpperCase();
+    if (selected && /^[ABCD]$/.test(expected) && selected !== expected) drawWrongX(P1_X[b]['ABCD'.indexOf(selected)], P1_Y[r]);
   }
   for (let q = 0; q < activeCounts.p2; q++) for (let r = 0; r < 4; r++) for (let c = 0; c < 2; c++) {
     const st = p2Status[q][r];
     drawBubble(P2_X[q][c], P2_Y[r], p2[q][r] != null && (p2[q][r] === (c === 0)) ? '#16834a' : colorFor(st), 10);
   }
+  if (expectedKey) {
+    for (let q = 0; q < activeCounts.p2; q++) for (let r = 0; r < 4; r++) {
+      const expected = String(expectedKey.p2?.[q]?.[r] ?? '').trim().toUpperCase();
+      const got = p2[q]?.[r];
+      if (got == null || !['Đ', 'D', 'S', 'SAI', 'TRUE', 'FALSE', '1', '0'].includes(expected)) continue;
+      const correct = expectedTrue(expected);
+      if (got !== correct) drawWrongX(P2_X[q][got ? 0 : 1], P2_Y[r]);
+    }
+  }
   for (let q = 0; q < activeCounts.p3; q++) {
     const meta = p3Meta[q];
     for (let c = 0; c < 4; c++) {
       const mode = p3ColumnOverlayMode(meta, c);
-      if (mode === 'UNUSED') continue; // trailing columns are not required and stay neutral
+      if (mode === 'UNUSED') continue;
       for (let r = 0; r < 10; r++) {
         const color = p3BubbleOverlayColor(meta, c, String(r));
         drawBubble(P3_X[q][c], P3_Y[r], color || '#aab5ae', 9.5);
       }
-      // The minus/comma bubble and digits below it are one 11-choice column.
-      // When a special symbol is selected, digit bubbles in that column are
-      // neutral rather than being painted red as missing digits.
       const specialY = c === 0 ? 2010 : (c === 1 || c === 2 ? 2050 : null);
       const specialToken = c === 0 ? '-' : (c === 1 || c === 2 ? ',' : null);
       if (specialY != null) {
         const color = p3BubbleOverlayColor(meta, c, specialToken);
         drawBubble(P3_X[q][c], specialY, color || '#aab5ae', 9.5);
       }
+    }
+    const expected = parseComparable(expectedKey?.p3?.[q]);
+    const got = parseComparable(p3[q]);
+    if (expected != null && got != null && Math.abs(expected - got) > 1e-8) {
+      const tokens = meta?.tokensByColumn || [];
+      tokens.forEach((token, c) => {
+        if (token == null) return;
+        if (/^[0-9]$/.test(String(token))) drawWrongX(P3_X[q][c], P3_Y[Number(token)], 6.8);
+        else if (token === '-') drawWrongX(P3_X[q][c], 2010, 6.8);
+        else if (token === ',') drawWrongX(P3_X[q][c], 2050, 6.8);
+      });
     }
   }
   ctx.fillStyle = 'rgba(255,255,255,.9)'; ctx.fillRect(24, 12, 490, 42);
@@ -833,7 +868,7 @@ async function scanBitmap(bitmap, preferredOrientation = null, requestedCounts =
 }
 
 self.onmessage = async (event) => {
-  const { id, type, bitmap, orientation, activeCounts } = event.data || {};
+  const { id, type, bitmap, orientation, activeCounts, answerKeys } = event.data || {};
   try {
     if (!bitmap) throw new Error('Thiếu dữ liệu ảnh');
     if (type === 'quality') {
@@ -841,7 +876,7 @@ self.onmessage = async (event) => {
       bitmap.close?.();
       self.postMessage({ id, type, result });
     } else if (type === 'scan') {
-      const result = await scanBitmap(bitmap, orientation, activeCounts);
+      const result = await scanBitmap(bitmap, orientation, activeCounts, answerKeys);
       bitmap.close?.();
       self.postMessage({ id, type, result });
     } else {

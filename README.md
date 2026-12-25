@@ -1,3 +1,54 @@
+# OMR Chấm phiếu – Phiên bản V1.3
+
+## Điểm mới trong V1.3
+
+### 1. Trạng thái “Cần rà soát”
+- Chỉ bật khi mã đề không đọc đủ 4 chữ số, mã đề không có đáp án trong phiên hiện tại, hoặc tổng điểm thấp hơn ngưỡng điểm thấp của phiên.
+- Ngưỡng mặc định là **2,00 điểm**, có thể điều chỉnh trong phần thiết lập phiên làm việc.
+- Các cảnh báo SBD thiếu/sai định dạng, SBD trùng/không thuộc danh sách, chất lượng ảnh, vết tẩy và đáp án chưa rõ vẫn được ghi trong ghi chú nhưng không tự biến trạng thái thành “Cần rà soát”.
+- Lưu ý: phần mềm chỉ có thể xác định mã đề sai khi mã đọc được không hợp lệ hoặc không có trong danh sách đáp án của phiên. Nếu tô nhầm một mã đề khác cũng đã được khai báo đáp án, giáo viên cần đối chiếu với đề thực tế.
+
+### 2. Đánh dấu đáp án sai trên ảnh đã chấm
+- Trên ảnh overlay, lựa chọn đã tô nhưng khác đáp án chuẩn được đánh dấu **X màu tím**.
+- Áp dụng cho Phần I, từng ý Đúng/Sai của Phần II và các ký tự đã chọn trong câu trả lời ngắn Phần III khi đáp án số không khớp.
+- Vòng/đánh dấu nhận dạng và cảnh báo hiện có vẫn được giữ; X tím là lớp đối chiếu với đáp án chuẩn để giáo viên xem nhanh.
+
+### 3. Phiên làm việc và môn thi
+- Có thể tạo nhiều phiên làm việc, đặt tên phiên và chọn môn thi khi tạo.
+- Mỗi phiên lưu riêng môn, cấu trúc câu hỏi, thang điểm, ngưỡng điểm thấp, đáp án theo mã đề và danh sách SBD. Chuyển phiên sẽ nạp lại đúng cấu hình và đáp án của phiên đó.
+- Dữ liệu V1.2 cũ được tự động đưa vào một phiên có tên **“Phiên làm việc cũ”**; kết quả đã chấm được giữ lại.
+
+### 4. Cấu trúc môn và “Môn khác”
+- Các môn có cấu trúc định sẵn được khóa số câu theo từng phần, tránh sửa nhầm số câu sử dụng.
+- Khi chọn **Môn khác**, có thể tự đặt số câu Phần I/II/III và điểm mỗi câu/đơn vị điểm của từng phần.
+- Điểm tối đa được tính theo cấu hình của phiên; Excel ghi kèm phiên làm việc, môn, phòng, lớp, điểm từng phần, điểm tối đa, trạng thái và ghi chú.
+
+### 5. Lọc và xuất kết quả
+- Có thể xem/xuất tất cả phiếu hoặc lọc theo phiên làm việc, môn thi, phòng thi hoặc lớp.
+- Xuất Excel và bộ ảnh sử dụng cùng phạm vi đang chọn.
+- Dữ liệu của các phiên khác không bị xóa khi xóa kết quả phiên hiện tại.
+
+### 6. Giao diện điện thoại
+- Cỡ chữ, ô nhập và nút thao tác được tăng cho màn hình cảm ứng.
+- Bố cục phiên làm việc, cấu hình môn, nhập đáp án, kết quả co theo chiều rộng điện thoại; bảng kết quả trên điện thoại ưu tiên SBD, mã đề, điểm và trạng thái.
+- Chế độ camera và thuật toán nhận dạng hiện có được giữ nguyên.
+
+## Cài đặt và sử dụng
+1. Giải nén toàn bộ thư mục.
+2. Trên Windows, chạy `CHAY_APP_WINDOWS.bat`.
+3. Mở `http://localhost:8000`.
+4. Tạo phiên làm việc, chọn môn, nhập đáp án và danh sách SBD; nhập phòng/lớp ở bước chấm nếu cần.
+5. Ở mục Kết quả, chọn phạm vi muốn xem/xuất trước khi bấm Xuất Excel hoặc Xuất bộ ảnh.
+
+## Kiểm tra V1.3
+- Đã kiểm tra cú pháp JavaScript cho `app.js` và `scanner.worker.js`.
+- Đã kiểm tra cấu trúc HTML, ID điều khiển và tính toàn vẹn gói ZIP.
+- Đã chạy kiểm thử logic: trạng thái rà soát theo mã đề/ngưỡng điểm, cấu hình môn tùy chỉnh, điểm tối đa và dữ liệu Excel nhiều phiên.
+- Đã kiểm tra các đoạn vẽ X tím cho đáp án sai ở Phần I, II và III trong worker.
+- Chưa kiểm thử trực tiếp trên nhiều điện thoại và chưa thay thế việc đối soát ảnh phiếu thật trước khi chốt điểm chính thức.
+
+---
+
 # OMR – Phiên bản V1.2 (giao diện tối ưu cho điện thoại)
 
 ## Thay đổi camera

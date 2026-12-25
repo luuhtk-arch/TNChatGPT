@@ -341,3 +341,138 @@
 @media(max-width:700px){
   body:not(.camera-live) input,body:not(.camera-live) select,body:not(.camera-live) textarea{font-size:16px;}
 }
+
+/* OMR V1.3: work sessions, answer audit and more legible touch UI. */
+.session-manager{padding:16px 18px;margin:0 0 16px;}
+.session-manager-head{display:grid;grid-template-columns:minmax(190px,1.25fr) minmax(150px,1fr) minmax(170px,1fr) auto;gap:10px;align-items:end;}
+.session-manager-head>label,.custom-fields-grid>label{display:flex;flex-direction:column;gap:6px;font-size:12px;font-weight:750;color:#52665d;min-width:0;}
+.session-manager-head .control,.custom-fields-grid .control{height:42px;font-size:14px;min-width:0;}
+.session-manager-head .session-current-field{grid-column:auto;}
+.session-new-title{grid-column:1/-1;font-size:11px;font-weight:850;letter-spacing:.08em;color:#7d8b85;text-transform:uppercase;margin-top:5px;}
+.session-manager-head #createSessionBtn{min-height:42px;font-size:13px;}
+.new-custom-fields{margin-top:13px;padding:13px;border-radius:11px;background:#f5f9f6;border:1px solid #e4eee8;}
+.new-custom-fields[hidden]{display:none!important;}
+.custom-fields-title{font-size:13px;font-weight:850;margin-bottom:10px;color:#1d5f4b;}
+.custom-fields-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;}
+.new-custom-fields>small{display:block;margin-top:9px;color:#74827b;font-size:11px;line-height:1.45;}
+.active-session-card{display:flex;flex-direction:column;gap:4px;padding:12px;border:1px solid #dcebe3;background:#f0f7f3;border-radius:11px;margin-bottom:10px;}
+.active-session-card b{font-size:15px;color:#185f4b;overflow-wrap:anywhere;}
+.active-session-card span{font-size:12px;color:#60746a;}
+.review-threshold-field{display:grid;grid-template-columns:1fr 120px;align-items:center;gap:10px;margin-top:12px;font-size:12px;font-weight:750;color:#52665d;}
+.review-threshold-field .control{height:40px;font-size:16px;text-align:center;}
+.overlay-legend{display:block;color:#6f5b83;background:#f7f1fb;border:1px solid #eadcf6;border-radius:8px;padding:8px 10px;margin-top:8px;font-size:12px;line-height:1.45;}
+.overlay-legend b{color:#7b2eb7;}
+.status-chip.pending{color:#62726b;background:#eef2ef;border:1px solid #e2e8e4;}
+.status-chip.warn{color:#8a571a;background:#fff3dd;border:1px solid #f0ddba;}
+.status-chip.bad{color:#8b2bb7;background:#f7effb;border:1px solid #e8d8f3;}
+
+@media(max-width:700px){
+  body:not(.camera-live){font-size:16px;}
+  body:not(.camera-live) .shell{padding:12px 12px calc(30px + env(safe-area-inset-bottom,0px));}
+  body:not(.camera-live) .topbar{height:58px;padding:0 12px;}
+  body:not(.camera-live) .brand b{font-size:14px;letter-spacing:.025em;}
+  body:not(.camera-live) .brand small{font-size:10px;letter-spacing:.08em;}
+  body:not(.camera-live) .privacy-pill{font-size:11px;padding:6px 8px;}
+  body:not(.camera-live) .intro-row{display:none;}
+  body:not(.camera-live) .step-nav{top:58px;margin-bottom:12px;padding:7px;gap:6px;}
+  body:not(.camera-live) .step{grid-template-columns:28px auto;column-gap:7px;}
+  body:not(.camera-live) .step>span{width:28px;height:28px;font-size:12px;}
+  body:not(.camera-live) .step b{font-size:15px;}
+  body:not(.camera-live) .step small{font-size:10px;}
+  body:not(.camera-live) .section-heading{margin-bottom:12px;}
+  body:not(.camera-live) .section-heading h2{font-size:21px;}
+  body:not(.camera-live) .section-heading p{font-size:14px;line-height:1.45;}
+  body:not(.camera-live) .eyebrow,.panel-kicker{font-size:11px;}
+  body:not(.camera-live) .session-manager{padding:13px;margin-bottom:11px;border-radius:12px;}
+  body:not(.camera-live) .session-manager-head{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;}
+  body:not(.camera-live) .session-manager-head>label{font-size:14px;}
+  body:not(.camera-live) .session-manager-head .session-current-field{grid-column:1/-1;}
+  body:not(.camera-live) .session-new-title{font-size:11px;margin-top:4px;}
+  body:not(.camera-live) .session-manager-head .control{height:46px;font-size:16px;}
+  body:not(.camera-live) .session-manager-head #createSessionBtn{grid-column:1/-1;min-height:48px;font-size:15px;}
+  body:not(.camera-live) .new-custom-fields{padding:11px;margin-top:10px;}
+  body:not(.camera-live) .custom-fields-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;}
+  body:not(.camera-live) .custom-fields-grid>label{font-size:13px;}
+  body:not(.camera-live) .custom-fields-grid .control{height:44px;font-size:16px;}
+  body:not(.camera-live) .new-custom-fields>small{font-size:12px;}
+  body:not(.camera-live) .active-session-card b{font-size:16px;}
+  body:not(.camera-live) .active-session-card span{font-size:13px;}
+  body:not(.camera-live) .subject-panel,.key-panel{padding:14px;border-radius:12px;}
+  body:not(.camera-live) .subject-summary{font-size:14px;line-height:1.45;padding:10px;}
+  body:not(.camera-live) .subject-summary small{font-size:13px;}
+  body:not(.camera-live) .count-grid label span{font-size:13px;}
+  body:not(.camera-live) .small-number{height:43px;font-size:16px;opacity:1;color:#65766e;background:#f2f5f3;}
+  body:not(.camera-live) .scoring-note{font-size:13px;line-height:1.45;}
+  body:not(.camera-live) .review-threshold-field{grid-template-columns:1fr 110px;font-size:13px;}
+  body:not(.camera-live) .review-threshold-field .control{height:44px;}
+  body:not(.camera-live) .roster-details>summary{font-size:14px;}
+  body:not(.camera-live) .roster-details>summary small{font-size:12px;}
+  body:not(.camera-live) .roster-help{font-size:13px;}
+  body:not(.camera-live) .roster-summary{font-size:12px;}
+  body:not(.camera-live) .subject-code-block .panel-kicker{font-size:11px;}
+  body:not(.camera-live) .code-select-row .control{height:45px;font-size:16px;}
+  body:not(.camera-live) .code-select-row .button{min-height:45px;font-size:14px;}
+  body:not(.camera-live) #removeCodeBtn{font-size:13px;}
+  body:not(.camera-live) .key-toolbar{align-items:flex-start;flex-direction:column;gap:10px;}
+  body:not(.camera-live) .key-toolbar h3{font-size:16px;}
+  body:not(.camera-live) .toolbar-actions{width:100%;}
+  body:not(.camera-live) .toolbar-actions .button{flex:1;min-height:44px;font-size:13px;}
+  body:not(.camera-live) .key-tabs{margin-top:13px;}
+  body:not(.camera-live) .key-tab{font-size:14px;padding:11px 4px;}
+  body:not(.camera-live) .key-tab small{font-size:11px;}
+  body:not(.camera-live) .answer-cell{min-height:44px;padding:7px;}
+  body:not(.camera-live) .answer-cell label{font-size:13px;}
+  body:not(.camera-live) .answer-cell select{height:40px;width:60px;font-size:16px;}
+  body:not(.camera-live) .answer-cell input{height:40px;width:76px;font-size:16px;}
+  body:not(.camera-live) .tf-card b{font-size:14px;}
+  body:not(.camera-live) .tf-parts label{font-size:13px;}
+  body:not(.camera-live) .tf-parts select{height:42px;font-size:16px;}
+  body:not(.camera-live) .key-footer{font-size:13px;}
+  body:not(.camera-live) .key-footer .button{min-height:46px;font-size:14px;}
+  body:not(.camera-live) .button{font-size:14px;}
+  body:not(.camera-live) .bottom-actions .button{min-height:47px;font-size:15px;}
+  body:not(.camera-live) .camera-head b{font-size:16px;}
+  body:not(.camera-live) .camera-head small{font-size:12px;}
+  body:not(.camera-live) .switch-label{font-size:13px;}
+  body:not(.camera-live) #startCameraBtn{min-height:44px;font-size:14px;}
+  body:not(.camera-live) .scan-context-row label{font-size:13px;}
+  body:not(.camera-live) .scan-context-row input{height:44px;}
+  body:not(.camera-live) .camera-controls>*{min-height:44px;font-size:13px;}
+  body:not(.camera-live) .camera-tip{font-size:13px;}
+  body:not(.camera-live) .scan-stat-grid small{font-size:12px;}
+  body:not(.camera-live) .quality-item,body:not(.camera-live) .quality-item b{font-size:13px;}
+  body:not(.camera-live) .batch-panel b{font-size:16px;}
+  body:not(.camera-live) .batch-panel p{font-size:13px;}
+  body:not(.camera-live) .batch-actions .button{font-size:13px;}
+  body:not(.camera-live) .summary-card{padding:12px;}
+  body:not(.camera-live) .summary-card small{font-size:11px;}
+  body:not(.camera-live) .summary-card strong{font-size:26px;}
+  body:not(.camera-live) .summary-card span{font-size:12px;}
+  body:not(.camera-live) .results-toolbar h3{font-size:16px;}
+  body:not(.camera-live) .result-actions .button{font-size:13px;min-height:44px;}
+  body:not(.camera-live) .scope-field{font-size:12px;}
+  body:not(.camera-live) .scope-field .control{font-size:16px;height:44px;}
+  body:not(.camera-live) .results-table th,body:not(.camera-live) .results-table td{font-size:12px;padding:10px 5px;}
+  body:not(.camera-live) .results-table th{font-size:11px;}
+  /* Session/subject and per-part columns are retained in Excel; mobile shows the essentials. */
+  body:not(.camera-live) .results-table th:nth-child(1),body:not(.camera-live) .results-table td:nth-child(1),
+  body:not(.camera-live) .results-table th:nth-child(2),body:not(.camera-live) .results-table td:nth-child(2),
+  body:not(.camera-live) .results-table th:nth-child(3),body:not(.camera-live) .results-table td:nth-child(3),
+  body:not(.camera-live) .results-table th:nth-child(6),body:not(.camera-live) .results-table td:nth-child(6),
+  body:not(.camera-live) .results-table th:nth-child(7),body:not(.camera-live) .results-table td:nth-child(7),
+  body:not(.camera-live) .results-table th:nth-child(8),body:not(.camera-live) .results-table td:nth-child(8),
+  body:not(.camera-live) .results-table th:nth-child(9),body:not(.camera-live) .results-table td:nth-child(9),
+  body:not(.camera-live) .results-table th:nth-child(10),body:not(.camera-live) .results-table td:nth-child(10){display:none;}
+  body:not(.camera-live) .results-table th:nth-child(4),body:not(.camera-live) .results-table td:nth-child(4){width:32%;text-align:left;}
+  body:not(.camera-live) .results-table th:nth-child(5),body:not(.camera-live) .results-table td:nth-child(5){width:18%;}
+  body:not(.camera-live) .results-table th:nth-child(11),body:not(.camera-live) .results-table td:nth-child(11){width:20%;}
+  body:not(.camera-live) .results-table th:nth-child(12),body:not(.camera-live) .results-table td:nth-child(12){width:24%;}
+  body:not(.camera-live) .results-table th:nth-child(13),body:not(.camera-live) .results-table td:nth-child(13){width:6%;}
+  body:not(.camera-live) .table-foot{font-size:12px;}
+  body:not(.camera-live) .table-foot button{font-size:12px;}
+  body:not(.camera-live) .export-panel b{font-size:16px;}
+  body:not(.camera-live) .export-panel p{font-size:13px;}
+  body:not(.camera-live) .export-actions>*{min-height:44px;font-size:13px;}
+  body:not(.camera-live) .overlay-legend{font-size:13px;}
+  body:not(.camera-live) .help-card ol{font-size:14px;}
+}

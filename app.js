@@ -1,17 +1,17 @@
 'use strict';
 
 const PRESETS = {
-  'Toán': { p1: 12, p2: 4, p3: 6, p3Point: 0.5, minutes: 90 },
-  'Vật lí': { p1: 18, p2: 4, p3: 6, p3Point: 0.25, minutes: 50 },
-  'Hóa học': { p1: 18, p2: 4, p3: 6, p3Point: 0.25, minutes: 50 },
-  'Sinh học': { p1: 18, p2: 4, p3: 6, p3Point: 0.25, minutes: 50 },
-  'Địa lí': { p1: 18, p2: 4, p3: 6, p3Point: 0.25, minutes: 50 },
-  'Lịch sử': { p1: 24, p2: 4, p3: 0, p3Point: 0.25, minutes: 50 },
-  'Giáo dục kinh tế - pháp luật': { p1: 24, p2: 4, p3: 0, p3Point: 0.25, minutes: 50 },
-  'Tin học': { p1: 24, p2: 6, p3: 0, p3Point: 0.25, minutes: 50 },
-  'Công nghệ công nghiệp': { p1: 24, p2: 4, p3: 0, p3Point: 0.25, minutes: 50 },
-  'Công nghệ nông nghiệp': { p1: 24, p2: 4, p3: 0, p3Point: 0.25, minutes: 50 },
-  'Ngoại ngữ': { p1: 40, p2: 0, p3: 0, p3Point: 0.25, minutes: 50 }
+  'Toán': { p1: 12, p2: 4, p3: 6, p1Point: 0.25, p2Point: 1, p3Point: 0.5, reviewThreshold: 2, minutes: 90 },
+  'Vật lí': { p1: 18, p2: 4, p3: 6, p1Point: 0.25, p2Point: 1, p3Point: 0.25, reviewThreshold: 2, minutes: 50 },
+  'Hóa học': { p1: 18, p2: 4, p3: 6, p1Point: 0.25, p2Point: 1, p3Point: 0.25, reviewThreshold: 2, minutes: 50 },
+  'Sinh học': { p1: 18, p2: 4, p3: 6, p1Point: 0.25, p2Point: 1, p3Point: 0.25, reviewThreshold: 2, minutes: 50 },
+  'Địa lí': { p1: 18, p2: 4, p3: 6, p1Point: 0.25, p2Point: 1, p3Point: 0.25, reviewThreshold: 2, minutes: 50 },
+  'Lịch sử': { p1: 24, p2: 4, p3: 0, p1Point: 0.25, p2Point: 1, p3Point: 0.25, reviewThreshold: 2, minutes: 50 },
+  'Giáo dục kinh tế - pháp luật': { p1: 24, p2: 4, p3: 0, p1Point: 0.25, p2Point: 1, p3Point: 0.25, reviewThreshold: 2, minutes: 50 },
+  'Tin học': { p1: 24, p2: 6, p3: 0, p1Point: 0.25, p2Point: 1, p3Point: 0.25, reviewThreshold: 2, minutes: 50 },
+  'Công nghệ công nghiệp': { p1: 24, p2: 4, p3: 0, p1Point: 0.25, p2Point: 1, p3Point: 0.25, reviewThreshold: 2, minutes: 50 },
+  'Công nghệ nông nghiệp': { p1: 24, p2: 4, p3: 0, p1Point: 0.25, p2Point: 1, p3Point: 0.25, reviewThreshold: 2, minutes: 50 },
+  'Ngoại ngữ': { p1: 40, p2: 0, p3: 0, p1Point: 0.25, p2Point: 1, p3Point: 0.25, reviewThreshold: 2, minutes: 50 }
 };
 const STORE_KEY = 'omr_teacher_app_v1';
 const DB_NAME = 'omr_teacher_images_v1';
@@ -24,7 +24,7 @@ const normalizeCode = (v) => {
   const digits = String(v ?? '').trim().replace(/\D/g, '');
   return digits ? digits.slice(-4).padStart(4, '0') : '';
 };
-const defaultConfig = () => ({ subject: 'Toán', ...clone(PRESETS['Toán']) });
+const defaultConfig = () => ({ subject: 'Toán', ...clone(PRESETS['Toán']), custom: false });
 const emptyKey = () => ({ p1: Array(40).fill(''), p2: Array.from({ length: 8 }, () => Array(4).fill('')), p3: Array(6).fill('') });
 
 let config = defaultConfig();
@@ -34,6 +34,8 @@ let scanContext = { room: '', className: '' };
 let activeCode = '0001';
 let keyTab = 'p1';
 let records = [];
+let sessions = [];
+let activeSessionId = '';
 let currentEditId = null;
 let cameraStream = null;
 let qualityTimer = null;
@@ -49,34 +51,186 @@ let dbPromise = null;
 let audioCtx = null;
 let toastTimer = null;
 
+function makeSessionId() {
+  return `SES-${Date.now()}-${Math.floor(Math.random() * 9000 + 1000)}`;
+}
+
+function getActiveSession() {
+  return sessions.find(s => s.id === activeSessionId) || null;
+}
+
+function getRecordSession(record) {
+  return sessions.find(s => s.id === record?.sessionId) || null;
+}
+
+function getRecordConfig(record) {
+  const session = getRecordSession(record);
+  if (session?.config) return session.config;
+  return config;
+}
+
+function getRecordAnswerKeys(record) {
+  const session = getRecordSession(record);
+  return session?.answerKeys || answerKeys;
+}
+
+function normalizeSessionObject(session) {
+  const subject = session.subject || session.config?.subject || 'Toán';
+  const base = PRESETS[subject] ? clone(PRESETS[subject]) : {
+    subject: 'Môn khác', p1: 40, p2: 0, p3: 0,
+    p1Point: 0.25, p2Point: 1, p3Point: 0.25, reviewThreshold: 2, minutes: 50, custom: true
+  };
+  const cfg = { ...base, ...(session.config || {}), subject };
+  cfg.custom = subject === 'Môn khác' || !!cfg.custom;
+  cfg.p1Point = Number.isFinite(Number(cfg.p1Point)) ? Number(cfg.p1Point) : 0.25;
+  cfg.p2Point = Number.isFinite(Number(cfg.p2Point)) ? Number(cfg.p2Point) : 1;
+  cfg.p3Point = Number.isFinite(Number(cfg.p3Point)) ? Number(cfg.p3Point) : 0.25;
+  cfg.reviewThreshold = Number.isFinite(Number(cfg.reviewThreshold)) ? Number(cfg.reviewThreshold) : 2;
+  return {
+    id: session.id || makeSessionId(), name: session.name || `Phiên ${subject}`,
+    subject, config: cfg,
+    answerKeys: session.answerKeys && Object.keys(session.answerKeys).length ? session.answerKeys : { '0001': emptyKey() },
+    rosterSbd: Array.isArray(session.rosterSbd) ? session.rosterSbd : [],
+    activeCode: session.activeCode || '0001', createdAt: session.createdAt || new Date().toISOString()
+  };
+}
+
+function persistActiveSession() {
+  const session = getActiveSession();
+  if (!session) return;
+  session.subject = config.subject;
+  session.config = clone(config);
+  session.answerKeys = clone(answerKeys);
+  session.rosterSbd = [...rosterSbd];
+  session.activeCode = activeCode;
+}
+
+function applySession(session) {
+  if (!session) return;
+  config = clone(session.config || defaultConfig());
+  answerKeys = clone(session.answerKeys || { '0001': emptyKey() });
+  rosterSbd = Array.isArray(session.rosterSbd) ? [...session.rosterSbd] : [];
+  activeCode = answerKeys[session.activeCode] ? session.activeCode : Object.keys(answerKeys)[0] || '0001';
+  if (!Object.keys(answerKeys).length) answerKeys = { '0001': emptyKey() };
+}
+
 function loadState() {
   try {
     const raw = localStorage.getItem(STORE_KEY);
-    if (!raw) return;
+    if (!raw) {
+      const id = makeSessionId();
+      sessions = [normalizeSessionObject({ id, name: 'Phiên làm việc 1', subject: config.subject, config, answerKeys, activeCode })];
+      activeSessionId = id;
+      return;
+    }
     const saved = JSON.parse(raw);
-    if (saved.config && PRESETS[saved.config.subject]) config = { ...clone(PRESETS[saved.config.subject]), ...saved.config };
-    if (saved.answerKeys && typeof saved.answerKeys === 'object') answerKeys = saved.answerKeys;
-    rosterSbd = Array.isArray(saved.rosterSbd) ? saved.rosterSbd.filter(x => /^[0-9]{8}$/.test(String(x))) : [];
+    records = Array.isArray(saved.records) ? saved.records : [];
+    if (Array.isArray(saved.sessions) && saved.sessions.length) {
+      sessions = saved.sessions.map(normalizeSessionObject);
+      activeSessionId = sessions.some(s => s.id === saved.activeSessionId) ? saved.activeSessionId : sessions[0].id;
+      applySession(getActiveSession());
+      records = records.map(r => {
+        const sessionId = r.sessionId || activeSessionId;
+        const session = sessions.find(s => s.id === sessionId);
+        return { ...r, sessionId, subject: r.subject || session?.subject || config.subject };
+      });
+    } else {
+      if (saved.config) {
+        const subject = saved.config.subject || 'Toán';
+        config = { ...(PRESETS[subject] ? clone(PRESETS[subject]) : defaultConfig()), ...saved.config, subject };
+        config.custom = subject === 'Môn khác' || !!config.custom;
+      }
+      if (saved.answerKeys && typeof saved.answerKeys === 'object') answerKeys = saved.answerKeys;
+      rosterSbd = Array.isArray(saved.rosterSbd) ? saved.rosterSbd.filter(x => /^[0-9]{8}$/.test(String(x))) : [];
+      if (saved.scanContext && typeof saved.scanContext === 'object') scanContext = {
+        room: String(saved.scanContext.room || ''), className: String(saved.scanContext.className || '')
+      };
+      if (!Object.keys(answerKeys).length) answerKeys = { '0001': emptyKey() };
+      activeCode = answerKeys[saved.activeCode] ? saved.activeCode : Object.keys(answerKeys)[0];
+      activeSessionId = makeSessionId();
+      sessions = [normalizeSessionObject({ id: activeSessionId, name: 'Phiên làm việc cũ', subject: config.subject, config, answerKeys, rosterSbd, activeCode })];
+      records = records.map(r => ({ ...r, sessionId: activeSessionId, subject: r.subject || config.subject }));
+    }
     if (saved.scanContext && typeof saved.scanContext === 'object') scanContext = {
       room: String(saved.scanContext.room || ''), className: String(saved.scanContext.className || '')
     };
-    if (!Object.keys(answerKeys).length) answerKeys = { '0001': emptyKey() };
-    activeCode = answerKeys[saved.activeCode] ? saved.activeCode : Object.keys(answerKeys)[0];
-    records = Array.isArray(saved.records) ? saved.records : [];
+    persistActiveSession();
   } catch (err) {
     console.warn('Không đọc được dữ liệu đã lưu:', err);
+    if (!sessions.length) {
+      activeSessionId = makeSessionId();
+      sessions = [normalizeSessionObject({ id: activeSessionId, name: 'Phiên làm việc 1', subject: config.subject, config, answerKeys })];
+    }
   }
 }
 
 function saveState() {
   try {
-    localStorage.setItem(STORE_KEY, JSON.stringify({ config, answerKeys, rosterSbd, scanContext, activeCode, records }));
+    persistActiveSession();
+    localStorage.setItem(STORE_KEY, JSON.stringify({
+      config, answerKeys, rosterSbd, scanContext, activeCode, records,
+      sessions, activeSessionId
+    }));
   } catch (err) {
     console.warn('Không thể lưu đầy đủ vào localStorage:', err);
     toast('Bộ nhớ trình duyệt gần đầy. Hãy xuất Excel và ảnh để sao lưu.');
   }
 }
 
+function renderSessionSelect() {
+  const select = $('sessionSelect');
+  if (!select) return;
+  select.innerHTML = sessions.map(s => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)} · ${escapeHtml(s.subject)}</option>`).join('');
+  select.value = activeSessionId;
+  $('activeSessionSummary').innerHTML = `<b>${escapeHtml(getActiveSession()?.name || 'Phiên làm việc')}</b><span>${escapeHtml(config.subject)} · ${records.filter(r => r.sessionId === activeSessionId).length} phiếu đã chấm</span>`;
+}
+
+function switchSession(sessionId) {
+  if (!sessions.some(s => s.id === sessionId) || sessionId === activeSessionId) return;
+  persistActiveSession();
+  activeSessionId = sessionId;
+  applySession(getActiveSession());
+  renderSessionSelect();
+  renderConfig();
+  updateKeyCodeSelect();
+  renderKeyEditor();
+  renderRosterSummary();
+  recalculateAll();
+  saveState();
+  toast(`Đã chuyển sang ${getActiveSession()?.name || 'phiên làm việc'}.`);
+}
+
+function createNewSession() {
+  persistActiveSession();
+  const subject = $('newSessionSubjectSelect').value;
+  const name = $('newSessionName').value.trim() || `${subject} · ${new Date().toLocaleDateString('vi-VN')}`;
+  let nextConfig;
+  if (subject === 'Môn khác') {
+    const n = id => Math.max(0, Math.min(id === 'newCountP1' ? 40 : id === 'newCountP2' ? 8 : 6, Math.floor(Number($(id).value) || 0)));
+    const point = id => Math.max(0, Math.min(10, Number($(id).value) || 0));
+    nextConfig = {
+      subject: 'Môn khác', custom: true, p1: n('newCountP1'), p2: n('newCountP2'), p3: n('newCountP3'),
+      p1Point: point('newP1Point'), p2Point: point('newP2Point'), p3Point: point('newP3Point'),
+      reviewThreshold: Number(config.reviewThreshold ?? 2), minutes: 50
+    };
+  } else {
+    nextConfig = { subject, custom: false, ...clone(PRESETS[subject]) };
+  }
+  const id = makeSessionId();
+  const session = normalizeSessionObject({ id, name, subject, config: nextConfig, answerKeys: { '0001': emptyKey() }, activeCode: '0001' });
+  sessions.push(session);
+  activeSessionId = id;
+  applySession(session);
+  $('newSessionName').value = '';
+  renderSessionSelect();
+  renderConfig();
+  updateKeyCodeSelect();
+  renderKeyEditor();
+  renderRosterSummary();
+  saveState();
+  updateResultsUI();
+  toast(`Đã tạo ${name}. Hãy nạp đáp án cho mã đề.`);
+}
 function ensureKey(code) {
   const normalized = normalizeCode(code) || '0001';
   if (!answerKeys[normalized]) answerKeys[normalized] = emptyKey();
@@ -205,37 +359,36 @@ function goToStep(step) {
 }
 
 function fillSubjectSelect() {
-  $('subjectSelect').innerHTML = Object.keys(PRESETS).map(s => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join('');
-  $('subjectSelect').value = config.subject;
+  const select = $('newSessionSubjectSelect');
+  select.innerHTML = [...Object.keys(PRESETS), 'Môn khác'].map(subject => `<option value="${escapeHtml(subject)}">${escapeHtml(subject)}</option>`).join('');
+  select.value = 'Toán';
+  renderNewSessionFields();
+  renderSessionSelect();
   renderConfig();
+}
+
+function renderNewSessionFields() {
+  const custom = $('newSessionSubjectSelect')?.value === 'Môn khác';
+  $('newCustomFields').hidden = !custom;
 }
 
 function renderConfig() {
   $('countP1').value = config.p1;
   $('countP2').value = config.p2;
   $('countP3').value = config.p3;
-  $('subjectSummary').innerHTML = `<b>${config.minutes} phút</b> · ${config.p1} câu chọn A–D · ${config.p2} câu Đúng/Sai · ${config.p3} câu trả lời ngắn<br><small>Chỉ chấm số câu của môn đang chọn; ô dư trên phiếu được bỏ qua.</small>`;
+  $('reviewThreshold').value = Number(config.reviewThreshold ?? 2);
+  $('subjectSummary').innerHTML = `<b>${escapeHtml(config.subject)}</b> · ${config.minutes || 50} phút<br><small>Phần I: ${config.p1} câu · Phần II: ${config.p2} câu · Phần III: ${config.p3} câu. Cấu hình này được khóa theo phiên.</small>`;
   $('scoringNote').textContent = config.subject === 'Tin học'
-    ? 'Tin học: 24 câu Phần I và 6 câu Đúng/Sai trên đề; thí sinh làm 2 câu chung + 2 câu theo một định hướng. App tự nhận diện nhóm câu được tô để tính tối đa 10 điểm.'
-    : `Điểm: Phần I 0,25 điểm/câu; Phần II 0,1 – 1 điểm/câu theo số ý đúng; Phần III ${config.p3Point === 0.5 ? '0,5' : '0,25'} điểm/câu.`;
+    ? 'Tin học: Phần II chỉ tính 2 câu chung và 2 câu theo một định hướng.'
+    : `Điểm tối đa/câu: Phần I ${config.p1Point ?? 0.25}; Phần II ${config.p2Point ?? 1}; Phần III ${config.p3Point ?? 0.25}.`;
   $('activeCodeLabel').textContent = activeCode;
+  renderSessionSelect();
 }
 
-function onSubjectChange() {
-  const subject = $('subjectSelect').value;
-  config = { subject, ...clone(PRESETS[subject]) };
-  renderConfig();
-  renderKeyEditor();
-  updateKeyCodeSelect();
+function updateReviewThreshold() {
+  config.reviewThreshold = Math.max(0, Math.min(10, Number($('reviewThreshold').value) || 0));
   recalculateAll();
   saveState();
-}
-
-function updateConfigCounts() {
-  config.p1 = Math.max(0, Math.min(40, Number($('countP1').value) || 0));
-  config.p2 = Math.max(0, Math.min(8, Number($('countP2').value) || 0));
-  config.p3 = Math.max(0, Math.min(6, Number($('countP3').value) || 0));
-  renderConfig(); renderKeyEditor(); recalculateAll(); saveState();
 }
 
 function updateKeyCodeSelect() {
@@ -573,40 +726,61 @@ function parseDecimal(value) {
 }
 
 function scoreRecord(record, addRuntimeWarnings = true) {
+  const session = getRecordSession(record);
+  const cfg = session?.config || config;
+  const keys = session?.answerKeys || answerKeys;
+  const sessionRoster = session?.rosterSbd || [];
+  const subject = record.subject || session?.subject || cfg.subject;
   const warnings = [...(record.baseWarnings || [])];
   const rawCode = String(record.examCode ?? '').trim();
-  // Do not strip '?' or pad incomplete scan digits: that could map a blurred
-  // code to a different valid answer key and silently mis-score the paper.
+  // Missing, malformed or unconfigured exam codes are the only code-related
+  // condition that triggers the review status.
   const code = /^[0-9]{4}$/.test(rawCode) ? rawCode : '';
-  const key = code ? answerKeys[code] : null;
+  const key = code ? keys[code] : null;
+  const codeProblem = !code || !key;
+
   if (record.scanValid === false) {
-    record.p1Score = record.p2Score = record.p3Score = null; record.score = null;
+    record.p1Score = record.p2Score = record.p3Score = null;
+    record.score = null;
     addWarningUnique(warnings, 'Ảnh chưa được căn chỉnh/nhận dạng đầy đủ; chưa tính điểm tự động.');
-    record.warnings = warnings; record.needsReview = true; return record;
+    record.warnings = warnings;
+    record.needsReview = codeProblem;
+    record.reviewReason = codeProblem ? 'wrong-code' : '';
+    return record;
   }
   if (!code) {
-    record.p1Score = record.p2Score = record.p3Score = null; record.score = null;
+    record.p1Score = record.p2Score = record.p3Score = null;
+    record.score = null;
     addWarningUnique(warnings, 'Mã đề chưa đọc đủ đúng 4 chữ số; chưa tính điểm tự động.');
-    record.warnings = warnings; record.needsReview = true; return record;
+    record.warnings = warnings;
+    record.needsReview = true;
+    record.reviewReason = 'wrong-code';
+    return record;
   }
   if (!key) {
-    record.p1Score = record.p2Score = record.p3Score = null; record.score = null;
-    addWarningUnique(warnings, `Chưa có đáp án cho mã đề ${code}.`);
-    record.warnings = warnings; record.needsReview = true; return record;
+    record.p1Score = record.p2Score = record.p3Score = null;
+    record.score = null;
+    addWarningUnique(warnings, `Không có đáp án cho mã đề ${code} trong phiên làm việc này.`);
+    record.warnings = warnings;
+    record.needsReview = true;
+    record.reviewReason = 'wrong-code';
+    return record;
   }
+
   let p1Correct = 0, p1Available = 0;
-  for (let q = 0; q < config.p1; q++) {
+  for (let q = 0; q < cfg.p1; q++) {
     const expected = key.p1[q];
     if (!expected) continue;
     p1Available++;
     if (record.p1?.[q] && String(record.p1[q]).toUpperCase() === String(expected).toUpperCase()) p1Correct++;
   }
+
   let p2Score = 0, p2Available = 0;
   const p2Breakdown = [];
   const p2Points = [0, 0.1, 0.25, 0.5, 1];
-  let p2ScoredQuestions = new Set(Array.from({ length: config.p2 }, (_, i) => i));
+  let p2ScoredQuestions = new Set(Array.from({ length: cfg.p2 }, (_, i) => i));
   let p2Direction = '';
-  if (config.subject === 'Tin học' && config.p2 >= 6) {
+  if (subject === 'Tin học' && cfg.p2 >= 6) {
     const hasResponse = q => (record.p2?.[q] || []).some(v => v === true || v === false);
     const hasComputerScience = [2, 3].some(hasResponse);
     const hasApplications = [4, 5].some(hasResponse);
@@ -625,7 +799,7 @@ function scoreRecord(record, addRuntimeWarnings = true) {
       p2ScoredQuestions = new Set([0, 1]);
     }
   }
-  for (let q = 0; q < config.p2; q++) {
+  for (let q = 0; q < cfg.p2; q++) {
     const expectedRow = key.p2[q] || [];
     let correct = 0, complete = true;
     for (let j = 0; j < 4; j++) {
@@ -636,14 +810,15 @@ function scoreRecord(record, addRuntimeWarnings = true) {
       if (got === (exp === 'Đ')) correct++;
     }
     const scored = p2ScoredQuestions.has(q);
-    const points = complete && scored ? p2Points[correct] : 0;
+    const points = complete && scored ? p2Points[correct] * Number(cfg.p2Point ?? 1) : 0;
     if (complete && scored) p2Score += points;
     p2Breakdown.push({ correct, complete, scored, points });
   }
   record.p2Direction = p2Direction;
+
   let p3Correct = 0, p3Available = 0;
   const p3Details = [], missingP3Keys = [];
-  for (let q = 0; q < config.p3; q++) {
+  for (let q = 0; q < cfg.p3; q++) {
     const expectedRaw = String(key.p3?.[q] ?? '').trim();
     const scannedRaw = String(record.p3?.[q] ?? '').trim();
     const expected = parseDecimal(expectedRaw);
@@ -667,39 +842,38 @@ function scoreRecord(record, addRuntimeWarnings = true) {
       decimalPosition: record.p3Meta?.[q]?.decimalPosition ?? null,
       signSelected: !!record.p3Meta?.[q]?.signSelected });
   }
-  if (missingP3Keys.length) {
-    addWarningUnique(warnings, `Chưa nhập đáp án Phần III câu ${missingP3Keys.join(', ')} cho mã đề ${code}.`);
-  }
+  if (missingP3Keys.length) addWarningUnique(warnings, `Chưa nhập đáp án Phần III câu ${missingP3Keys.join(', ')} cho mã đề ${code}.`);
   const unreadP3 = p3Details.filter(x => x.result === 'NO_READ').map(x => x.question);
   if (unreadP3.length) addWarningUnique(warnings, `Phần III chưa nhận diện được đáp án câu ${unreadP3.join(', ')}.`);
-  const p1Score = p1Correct * 0.25;
-  const p3Score = p3Correct * config.p3Point;
+
+  const p1Point = Number(cfg.p1Point ?? 0.25);
+  const p2Point = Number(cfg.p2Point ?? 1);
+  const p3Point = Number(cfg.p3Point ?? 0.25);
+  const p1Score = p1Correct * p1Point;
+  const p3Score = p3Correct * p3Point;
   record.p1Correct = p1Correct; record.p1Available = p1Available;
   record.p2Breakdown = p2Breakdown; record.p3Correct = p3Correct; record.p3Available = p3Available;
   record.p3KeyCount = p3Available; record.p3Details = p3Details;
   record.p1Score = round2(p1Score); record.p2Score = round2(p2Score); record.p3Score = round2(p3Score);
-  const allPartsAvailable = (config.p1 === 0 || p1Available === config.p1)
-    && (config.p2 === 0 || p2Breakdown.every(x => x.complete))
-    && (config.p3 === 0 || p3Available === config.p3);
-  if (!allPartsAvailable) addWarningUnique(warnings, 'Đáp án mã đề chưa nhập đủ; điểm hiện tại chưa hoàn chỉnh.');
+  const allPartsAvailable = (cfg.p1 === 0 || p1Available === cfg.p1)
+    && (cfg.p2 === 0 || p2Breakdown.every(x => x.complete))
+    && (cfg.p3 === 0 || p3Available === cfg.p3);
+  if (!allPartsAvailable) addWarningUnique(warnings, 'Đáp án phiên/mã đề chưa nhập đủ; điểm hiện tại có thể chưa hoàn chỉnh.');
+  record.maxScore = round2(cfg.p1 * p1Point + p2ScoredQuestions.size * p2Point + cfg.p3 * p3Point);
   record.score = round2(p1Score + p2Score + p3Score);
-  record.maxScore = 10;
-  if (!/^[0-9]{8}$/.test(String(record.sbd || ''))) {
-    addWarningUnique(warnings, 'Số báo danh chưa đủ đúng 8 chữ số hoặc còn ký tự chưa đọc rõ.');
-  }
-  record.warnings = warnings;
-  record.needsReview = warnings.length > 0 || !record.sbd || record.sbd.includes('?') || !/^[0-9]{4}$/.test(code);
+
+  if (!/^[0-9]{8}$/.test(String(record.sbd || ''))) addWarningUnique(warnings, 'Số báo danh chưa đủ đúng 8 chữ số hoặc còn ký tự chưa đọc rõ.');
   if (record.sbd && !record.sbd.includes('?')) {
-    if (rosterSbd.length && !rosterSbd.includes(record.sbd)) {
-      addWarningUnique(record.warnings, 'Số báo danh không có trong danh sách thí sinh đã nạp.');
-      record.needsReview = true;
-    }
-    const duplicate = records.find(r => r.id !== record.id && r.sbd === record.sbd);
-    if (duplicate) {
-      addWarningUnique(record.warnings, 'Số báo danh bị trùng với một phiếu khác trong phiên chấm.');
-      record.needsReview = true;
-    }
+    if (sessionRoster.length && !sessionRoster.includes(record.sbd)) addWarningUnique(warnings, 'Số báo danh không có trong danh sách thí sinh đã nạp.');
+    const duplicate = records.find(r => r.id !== record.id && r.sessionId === record.sessionId && r.sbd === record.sbd);
+    if (duplicate) addWarningUnique(warnings, 'Số báo danh bị trùng với một phiếu khác trong phiên chấm.');
   }
+
+  const threshold = Number(cfg.reviewThreshold ?? 2);
+  const lowScore = Number.isFinite(record.score) && record.score < threshold;
+  record.needsReview = codeProblem || lowScore;
+  record.reviewReason = codeProblem ? 'wrong-code' : lowScore ? 'low-score' : '';
+  record.warnings = warnings;
   return record;
 }
 
@@ -709,7 +883,7 @@ function round2(n) { return Math.round((n + Number.EPSILON) * 100) / 100; }
 function resultFromScan(scan, id, filename, context = {}) {
   const answers = scan.answers || {};
   const record = {
-    id, filename, createdAt: new Date().toISOString(),
+    id, filename, createdAt: new Date().toISOString(), sessionId: activeSessionId, subject: config.subject,
     room: String(context.room || ''), className: String(context.className || ''),
     sbd: answers.sbd || '', examCode: answers.examCode || '', scanValid: !!scan.valid,
     p1: answers.p1 || Array(40).fill(null), p1Status: answers.p1Status || [],
@@ -733,18 +907,15 @@ async function processPhoto(bitmap, originalBlob, filename, options = {}) {
   scanBusy = true;
   $('qualityStatus').innerHTML = '<span class="status-dot"></span><span>Đang căn chỉnh và đọc ô…</span>';
   try {
-    const scan = await askWorker('scan', bitmap, { ...(Number.isInteger(options.orientation) ? { orientation: options.orientation } : {}), activeCounts: { p1: config.p1, p2: config.p2, p3: config.p3 } });
+    const scan = await askWorker('scan', bitmap, { ...(Number.isInteger(options.orientation) ? { orientation: options.orientation } : {}), activeCounts: { p1: config.p1, p2: config.p2, p3: config.p3 }, answerKeys: clone(answerKeys) });
     const id = options.id || recordId();
     const previousRecord = records.find(r => r.id === id);
     const context = options.preserveContext && previousRecord
       ? { room: previousRecord.room, className: previousRecord.className }
       : { room: $('scanRoom')?.value.trim() || '', className: $('scanClass')?.value.trim() || '' };
     const record = resultFromScan(scan, id, filename || 'phieu-tlt n.jpg', context);
-    const duplicate = records.find(r => r.id !== id && r.sbd && r.sbd === record.sbd && !record.sbd.includes('?'));
-    if (duplicate) {
-      addWarningUnique(record.warnings, 'Số báo danh trùng với phiếu đã chấm trong phiên này.');
-      record.needsReview = true;
-    }
+    const duplicate = records.find(r => r.id !== id && r.sessionId === activeSessionId && r.sbd && r.sbd === record.sbd && !record.sbd.includes('?'));
+    if (duplicate) addWarningUnique(record.warnings, 'Số báo danh trùng với phiếu đã chấm trong phiên này.');
     const overlayBlob = scan.overlayBlob || scan.warpedBlob || originalBlob;
     await putImage(id, originalBlob, overlayBlob, scan.warpedBlob || null, filename || 'phieu.jpg');
     const previousIndex = records.findIndex(r => r.id === id);
@@ -754,7 +925,7 @@ async function processPhoto(bitmap, originalBlob, filename, options = {}) {
     $('qualityStatus').classList.add('good');
     $('qualityStatus').innerHTML = '<span class="status-dot"></span><span>Đã chấm xong · nhấc phiếu để tiếp tục</span>';
     playBeep();
-    toast(record.score == null ? `Đã lưu ảnh ${filename || ''}; cần rà soát.` : `Đã chấm ${record.sbd || 'chưa rõ SBD'} · ${record.score.toFixed(2)} điểm.`);
+    toast(record.score == null ? (record.needsReview ? `Đã lưu ảnh ${filename || ''}; kiểm tra mã đề.` : `Đã lưu ảnh ${filename || ''}; chưa đủ dữ liệu để tính điểm.`) : `Đã chấm ${record.sbd || 'chưa rõ SBD'} · ${record.score.toFixed(2)} điểm.`);
     return record;
   } catch (err) {
     console.error(err);
@@ -775,16 +946,18 @@ async function renderLastScan(record, blob) {
   if (old?.dataset.objectUrl) URL.revokeObjectURL(old.dataset.objectUrl);
   const url = URL.createObjectURL(blob);
   host.className = 'last-scan';
-  const p3Audit = config.p3 && record.p3Details?.length
+  const recordConfig = getRecordConfig(record);
+  const p3Audit = recordConfig.p3 && record.p3Details?.length
     ? `<small class="last-p3-audit"><b>Phần III:</b> ${record.p3Details.map(d => { const states = d.columnStatuses || d.digitStatuses || []; const values = d.candidateTokensByColumn || d.tokensByColumn || d.candidateDigitsByColumn || d.digitsByColumn || []; const cols = values.map((v, i) => v == null ? '·' : ['UNCERTAIN', 'DOUBLE'].includes(states[i]) ? `${v}?` : v).join(' | '); const guessed = d.candidateAnswer ? ` (dự đoán ${d.candidateAnswer})` : ''; return `C${d.question}: bốn cột [${escapeHtml(cols)}] → ${escapeHtml(d.scannedRaw || 'chưa chốt')}${escapeHtml(guessed)} / đáp án ${escapeHtml(d.expectedRaw || '—')} ${d.result === 'CORRECT' ? '✓' : d.result === 'WRONG' ? '✕' : d.result === 'NO_READ' ? '…' : '?'}`; }).join(' · ')}</small>`
     : '';
-  host.innerHTML = `<img alt="Ảnh phiếu đã chấm" src="${url}" data-object-url="${url}"><b>SBD ${escapeHtml(record.sbd || 'Chưa đọc rõ')} · Mã đề ${escapeHtml(record.examCode || '????')}</b><span>${record.score == null ? 'Chưa tính được điểm' : `Điểm ${record.score.toFixed(2)}/10`} · ${record.warnings.length ? `${record.warnings.length} cảnh báo` : 'Không có cảnh báo'}</span>${p3Audit}<button class="text-button" id="editLastScanBtn" type="button">Sửa kết quả phiếu này →</button>`;
+  host.innerHTML = `<img alt="Ảnh phiếu đã chấm" src="${url}" data-object-url="${url}"><b>SBD ${escapeHtml(record.sbd || 'Chưa đọc rõ')} · Mã đề ${escapeHtml(record.examCode || '????')}</b><span>${record.score == null ? 'Chưa tính được điểm' : `Điểm ${record.score.toFixed(2)}/${Number(record.maxScore ?? 10).toFixed(2)}`} · ${record.warnings.length ? `${record.warnings.length} cảnh báo` : 'Không có cảnh báo'}</span>${p3Audit}<small class="overlay-legend"><b>✕ màu tím</b>: ô đã tô nhưng sai so với đáp án chuẩn · vòng xanh: lựa chọn được nhận diện.</small><button class="text-button" id="editLastScanBtn" type="button">Sửa kết quả phiếu này →</button>`;
   $('editLastScanBtn').addEventListener('click', () => openEdit(record.id));
 }
 
 function updateScanCounters() {
-  $('scanCount').textContent = records.length;
-  $('reviewCount').textContent = records.filter(r => r.needsReview).length;
+  const activeRecords = records.filter(r => r.sessionId === activeSessionId);
+  $('scanCount').textContent = activeRecords.length;
+  $('reviewCount').textContent = activeRecords.filter(r => r.needsReview).length;
 }
 
 function updateQualityUI(result) {
@@ -965,9 +1138,13 @@ async function processImageFiles(fileList, replaceAll = false) {
 
 async function rescanSavedImages() {
   let images;
-  try { images = await getAllImages(); } catch (err) { toast(err.message); return; }
-  if (!images.length) { toast('Chưa có ảnh gốc được lưu trong phiên này.'); return; }
-  if (!confirm(`Chấm lại ${images.length} ảnh gốc bằng đáp án hiện tại? Điểm cũ sẽ được cập nhật.`)) return;
+  try {
+    const allImages = await getAllImages();
+    const activeIds = new Set(records.filter(r => r.sessionId === activeSessionId).map(r => r.id));
+    images = allImages.filter(item => activeIds.has(item.id));
+  } catch (err) { toast(err.message); return; }
+  if (!images.length) { toast('Phiên hiện tại chưa có ảnh gốc để chấm lại.'); return; }
+  if (!confirm(`Chấm lại ${images.length} ảnh gốc của phiên hiện tại bằng đáp án đang mở? Điểm cũ sẽ được cập nhật.`)) return;
   goToStep(2);
   for (let i = 0; i < images.length; i++) {
     const item = images[i];
@@ -1008,33 +1185,48 @@ function playBeep() {
   } catch (_) { /* Speech synthesis is optional. */ }
 }
 
+function sessionName(sessionId) {
+  return sessions.find(s => s.id === sessionId)?.name || 'Phiên cũ';
+}
+
 function refreshScopeChoices() {
   const modeEl = $('resultScopeMode'), valueEl = $('resultScopeValue');
   if (!modeEl || !valueEl) return;
   const mode = modeEl.value || 'all';
   const oldValue = valueEl.value || '__all__';
-  const field = mode === 'room' ? 'room' : mode === 'class' ? 'className' : '';
-  const values = field ? [...new Set(records.map(r => String(r[field] || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'vi')) : [];
-  valueEl.innerHTML = `<option value="__all__">${mode === 'room' ? 'Tất cả phòng đã nhập' : mode === 'class' ? 'Tất cả lớp đã nhập' : 'Tất cả'}</option>`
-    + values.map(v => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join('');
+  let values = [];
+  if (mode === 'session') values = sessions.map(s => ({ value: s.id, label: `${s.name} · ${s.subject}` }));
+  else if (mode === 'subject') values = [...new Set(records.map(r => r.subject || getRecordSession(r)?.subject || '—'))].sort((a, b) => a.localeCompare(b, 'vi')).map(v => ({ value: v, label: v }));
+  else {
+    const field = mode === 'room' ? 'room' : mode === 'class' ? 'className' : '';
+    if (field) values = [...new Set(records.map(r => String(r[field] || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'vi')).map(v => ({ value: v, label: v }));
+  }
+  const allLabel = mode === 'session' ? 'Tất cả phiên' : mode === 'subject' ? 'Tất cả môn' : mode === 'room' ? 'Tất cả phòng' : mode === 'class' ? 'Tất cả lớp' : 'Tất cả';
+  valueEl.innerHTML = `<option value="__all__">${allLabel}</option>` + values.map(v => `<option value="${escapeHtml(v.value)}">${escapeHtml(v.label)}</option>`).join('');
   valueEl.disabled = mode === 'all' || values.length === 0;
-  valueEl.value = values.includes(oldValue) ? oldValue : '__all__';
+  valueEl.value = values.some(v => v.value === oldValue) ? oldValue : '__all__';
 }
 
 function getScopedRecords() {
   const mode = $('resultScopeMode')?.value || 'all';
-  if (mode === 'all') return records;
-  const field = mode === 'room' ? 'room' : 'className';
   const value = $('resultScopeValue')?.value || '__all__';
-  if (value === '__all__') return records.filter(r => String(r[field] || '').trim());
+  if (mode === 'all') return records;
+  if (value === '__all__') {
+    if (mode === 'room') return records.filter(r => String(r.room || '').trim());
+    if (mode === 'class') return records.filter(r => String(r.className || '').trim());
+    return records;
+  }
+  if (mode === 'session') return records.filter(r => r.sessionId === value);
+  if (mode === 'subject') return records.filter(r => (r.subject || getRecordSession(r)?.subject) === value);
+  const field = mode === 'room' ? 'room' : 'className';
   return records.filter(r => String(r[field] || '').trim() === value);
 }
 
 function currentScopeLabel() {
   const mode = $('resultScopeMode')?.value || 'all';
-  if (mode === 'room') return $('resultScopeValue')?.value === '__all__' ? 'tat_ca_phong' : `phong_${normalizeText($('resultScopeValue')?.value || '')}`;
-  if (mode === 'class') return $('resultScopeValue')?.value === '__all__' ? 'tat_ca_lop' : `lop_${normalizeText($('resultScopeValue')?.value || '')}`;
-  return 'tat_ca';
+  const value = $('resultScopeValue')?.value || '__all__';
+  if (value !== '__all__') return `${normalizeText(mode)}_${normalizeText(value)}`;
+  return ({ all: 'tat_ca', session: 'tat_ca_phien', subject: 'tat_ca_mon', room: 'tat_ca_phong', class: 'tat_ca_lop' })[mode] || 'tat_ca';
 }
 
 function updateResultsUI() {
@@ -1045,27 +1237,31 @@ function updateResultsUI() {
     || normalizeText(r.sbd).includes(search)
     || normalizeText(r.examCode).includes(search)
     || normalizeText(r.room).includes(search)
-    || normalizeText(r.className).includes(search));
+    || normalizeText(r.className).includes(search)
+    || normalizeText(r.subject || '').includes(search)
+    || normalizeText(sessionName(r.sessionId)).includes(search));
   $('resultsBody').innerHTML = filtered.length ? filtered.map((r, index) => {
-    const warning = r.warnings?.length || r.needsReview;
-    const state = warning ? (r.warnings?.some(w => /không nhận|trùng|chưa có đáp án|sai/i.test(w)) ? 'bad' : 'warn') : 'ok';
-    const label = warning ? (state === 'bad' ? 'Kiểm tra' : 'Cần rà soát') : 'Đã chấm';
-    const p2Direction = config.subject === 'Tin học' && r.p2Direction ? `<small class="p2-direction">${escapeHtml(r.p2Direction)}</small>` : '';
-    return `<tr data-record="${escapeHtml(r.id)}"><td>${index + 1}</td><td><b>${escapeHtml(r.sbd || '—')}</b></td><td>${escapeHtml(r.examCode || '—')}</td><td>${escapeHtml(r.room || '—')}</td><td>${escapeHtml(r.className || '—')}</td><td>${r.p1Correct ?? '—'}/${r.p1Available ?? '—'}</td><td>${r.p2Score == null ? '—' : r.p2Score.toFixed(2)}${p2Direction}</td><td>${r.p3Correct ?? '—'}/${config.p3}${config.p3 ? `<small class="p3-count-note">Đã có ${r.p3Available ?? 0}/${config.p3} đáp án chuẩn</small>` : ''}</td><td>${r.score == null ? '—' : `<span class="score-chip">${r.score.toFixed(2)}</span>`}</td><td><span class="status-chip ${state}">${label}</span></td><td><span aria-hidden="true">›</span></td></tr>`;
-  }).join('') : '<tr><td colspan="11" class="table-empty">Chưa có dữ liệu phù hợp.</td></tr>';
+    const state = r.needsReview ? (r.reviewReason === 'low-score' ? 'warn' : 'bad') : r.score == null ? 'pending' : 'ok';
+    const label = r.needsReview ? (r.reviewReason === 'low-score' ? 'Điểm thấp' : 'Sai mã đề') : r.score == null ? 'Chưa tính' : 'Đã chấm';
+    const rcfg = getRecordConfig(r);
+    const subject = r.subject || getRecordSession(r)?.subject || rcfg.subject;
+    const p2Direction = subject === 'Tin học' && r.p2Direction ? `<small class="p2-direction">${escapeHtml(r.p2Direction)}</small>` : '';
+    return `<tr data-record="${escapeHtml(r.id)}"><td>${index + 1}</td><td>${escapeHtml(sessionName(r.sessionId))}</td><td>${escapeHtml(subject)}</td><td><b>${escapeHtml(r.sbd || '—')}</b></td><td>${escapeHtml(r.examCode || '—')}</td><td>${escapeHtml(r.room || '—')}</td><td>${escapeHtml(r.className || '—')}</td><td>${r.p1Correct ?? '—'}/${r.p1Available ?? '—'}</td><td>${r.p2Score == null ? '—' : r.p2Score.toFixed(2)}${p2Direction}</td><td>${r.p3Correct ?? '—'}/${rcfg.p3}${rcfg.p3 ? `<small class="p3-count-note">Đáp án chuẩn ${r.p3Available ?? 0}/${rcfg.p3}</small>` : ''}</td><td>${r.score == null ? '—' : `<span class="score-chip">${r.score.toFixed(2)}</span>`}</td><td><span class="status-chip ${state}">${label}</span></td><td><span aria-hidden="true">›</span></td></tr>`;
+  }).join('') : '<tr><td colspan="13" class="table-empty">Chưa có dữ liệu phù hợp.</td></tr>';
   $('resultsBody').querySelectorAll('[data-record]').forEach(tr => tr.addEventListener('click', () => openEdit(tr.dataset.record)));
   const scored = scoped.filter(r => Number.isFinite(r.score));
-  const avg = scored.length ? scored.reduce((s, r) => s + r.score, 0) / scored.length : null;
+  const avg = scored.length ? scored.reduce((sum, r) => sum + r.score, 0) / scored.length : null;
   $('sumTotal').textContent = scoped.length;
   $('sumAverage').textContent = avg == null ? '—' : avg.toFixed(2);
-  $('sumPass').textContent = scored.filter(r => r.score >= 5).length;
+  $('sumPass').textContent = scored.filter(r => r.score >= Number(r.maxScore || 10) / 2).length;
   $('sumReview').textContent = scoped.filter(r => r.needsReview).length;
   $('resultCountTag').textContent = `${scoped.length} phiếu`;
-  $('tableFootText').textContent = `Hiển thị ${filtered.length}/${scoped.length} phiếu trong phạm vi đang chọn · Tổng phiên: ${records.length}.`;
+  $('tableFootText').textContent = `Hiển thị ${filtered.length}/${scoped.length} phiếu · Tổng lưu trữ: ${records.length}.`;
   updateScanCounters();
 }
 
 function recalculateAll() {
+  persistActiveSession();
   records = records.map(r => scoreRecord(r, false));
   saveState(); updateResultsUI();
 }
@@ -1074,32 +1270,34 @@ function openEdit(id) {
   const record = records.find(r => r.id === id);
   if (!record) return;
   currentEditId = id;
+  const recordConfig = getRecordConfig(record);
+  const recordKeys = getRecordAnswerKeys(record);
   $('editTitle').textContent = `SBD ${record.sbd || 'chưa rõ'} · Mã đề ${record.examCode || 'chưa rõ'}`;
   let html = `<div class="edit-meta">
     <label>Số báo danh<input class="control" id="editSbd" maxlength="8" value="${escapeHtml(record.sbd || '')}"></label>
-    <label>Mã đề<input class="control" id="editCode" maxlength="4" inputmode="numeric" list="editCodeList" value="${escapeHtml(record.examCode || '')}"><datalist id="editCodeList">${Object.keys(answerKeys).sort().map(c => `<option value="${escapeHtml(c)}"></option>`).join('')}</datalist></label>
+    <label>Mã đề<input class="control" id="editCode" maxlength="4" inputmode="numeric" list="editCodeList" value="${escapeHtml(record.examCode || '')}"><datalist id="editCodeList">${Object.keys(recordKeys).sort().map(c => `<option value="${escapeHtml(c)}"></option>`).join('')}</datalist></label>
     <label>Phòng<input class="control" id="editRoom" maxlength="40" value="${escapeHtml(record.room || '')}"></label>
     <label>Lớp<input class="control" id="editClass" maxlength="40" value="${escapeHtml(record.className || '')}"></label>
     <label>Điểm hiện tại<input class="control" value="${record.score == null ? 'Chưa tính' : record.score.toFixed(2)}" disabled></label>
   </div>`;
-  if (config.p1) {
+  if (recordConfig.p1) {
     html += '<div class="edit-section"><h4>Phần I · Chọn A, B, C hoặc D</h4><div class="edit-answer-grid">';
-    for (let q = 0; q < config.p1; q++) html += `<label>Câu ${q + 1}<select data-edit-p1="${q}">${selectedOptions(record.p1?.[q], ['A','B','C','D'].map(x => ({ value: x, label: x })))}</select></label>`;
+    for (let q = 0; q < recordConfig.p1; q++) html += `<label>Câu ${q + 1}<select data-edit-p1="${q}">${selectedOptions(record.p1?.[q], ['A','B','C','D'].map(x => ({ value: x, label: x })))}</select></label>`;
     html += '</div></div>';
   }
-  if (config.p2) {
+  if (recordConfig.p2) {
     html += '<div class="edit-section"><h4>Phần II · Đúng / Sai cho từng ý</h4><div class="edit-answer-grid">';
-    for (let q = 0; q < config.p2; q++) for (let j = 0; j < 4; j++) {
+    for (let q = 0; q < recordConfig.p2; q++) for (let j = 0; j < 4; j++) {
       const v = record.p2?.[q]?.[j];
       const str = v === true ? 'Đ' : v === false ? 'S' : '';
       html += `<label>Câu ${q + 1}${'abcd'[j]}<select data-edit-p2="${q}" data-part="${j}">${selectedOptions(str, [{ value: 'Đ', label: 'Đúng' }, { value: 'S', label: 'Sai' }])}</select></label>`;
     }
     html += '</div></div>';
   }
-  if (config.p3) {
+  if (recordConfig.p3) {
     html += '<div class="edit-section"><h4>Phần III · Đối chiếu đáp án ngắn</h4><div class="edit-answer-grid">';
-    const recordKey = answerKeys[normalizeCode(record.examCode)] || null;
-    for (let q = 0; q < config.p3; q++) {
+    const recordKey = recordKeys[normalizeCode(record.examCode)] || null;
+    for (let q = 0; q < recordConfig.p3; q++) {
       const expectedText = String(recordKey?.p3?.[q] ?? '').trim() || 'CHƯA NHẬP';
       const detail = record.p3Details?.[q];
       const matchText = detail?.result === 'CORRECT' ? 'KHỚP' : detail?.result === 'WRONG' ? 'SAI' : detail?.result === 'NO_READ' ? 'CHƯA ĐỌC' : 'THIẾU ĐÁP ÁN';
@@ -1120,6 +1318,7 @@ function closeEdit() {
 function saveEditedRecord() {
   const record = records.find(r => r.id === currentEditId);
   if (!record) return;
+  const recordConfig = getRecordConfig(record);
   record.sbd = normalizeSbd($('editSbd').value);
   record.examCode = $('editCode').value.trim();
   record.room = $('editRoom').value.trim();
@@ -1142,19 +1341,28 @@ function saveEditedRecord() {
 }
 
 function workbookRows(sourceRecords = getScopedRecords()) {
-  const summary = [['STT', 'Mon thi', 'Phong', 'Lop', 'So bao danh', 'Ma de', 'Phan I dung', 'Diem Phan I', 'Diem Phan II', 'Huong_Phan_II', 'Phan III dung', 'Diem Phan III', 'Tong diem', 'Trang thai', 'Ghi chu nghi ngo']];
+  const summary = [['STT', 'Phien lam viec', 'Mon thi', 'Phong', 'Lop', 'So bao danh', 'Ma de', 'Phan I dung', 'Diem Phan I', 'Diem Phan II', 'Huong_Phan_II', 'Phan III dung', 'Diem Phan III', 'Tong diem', 'Diem toi da', 'Trang thai', 'Ghi chu']];
   sourceRecords.forEach((r, i) => summary.push([
-    i + 1, config.subject, r.room || '', r.className || '', r.sbd || '', r.examCode || '', `${r.p1Correct ?? 0}/${r.p1Available ?? 0}`,
-    r.p1Score ?? '', r.p2Score ?? '', r.p2Direction || '', `${r.p3Correct ?? 0}/${r.p3Available ?? 0}`, r.p3Score ?? '', r.score ?? '',
-    r.needsReview ? 'Can ra soat' : 'Da cham', (r.warnings || []).join(' | ')
+    i + 1, sessionName(r.sessionId), r.subject || getRecordSession(r)?.subject || '', r.room || '', r.className || '', r.sbd || '', r.examCode || '',
+    `${r.p1Correct ?? 0}/${r.p1Available ?? 0}`, r.p1Score ?? '', r.p2Score ?? '', r.p2Direction || '',
+    `${r.p3Correct ?? 0}/${r.p3Available ?? 0}`, r.p3Score ?? '', r.score ?? '', r.maxScore ?? '',
+    r.needsReview ? (r.reviewReason === 'low-score' ? 'Diem thap' : 'Sai ma de') : 'Da cham', (r.warnings || []).join(' | ')
   ]));
-  const detailHeader = ['STT', 'Phong', 'Lop', 'SBD', 'MaDe', ...Array.from({ length: config.p1 }, (_, i) => `P1_${i + 1}`), ...Array.from({ length: config.p2 }, (_, i) => ['a','b','c','d'].map(x => `P2_${i + 1}${x}`)).flat(), ...Array.from({ length: config.p3 }, (_, i) => [`P3_${i + 1}_Cot1`, `P3_${i + 1}_Cot2`, `P3_${i + 1}_Cot3`, `P3_${i + 1}_Cot4`, `P3_${i + 1}_DauAm`, `P3_${i + 1}_ViTriPhay`, `P3_${i + 1}_DaDoc`, `P3_${i + 1}_DuDoan`, `P3_${i + 1}_DapAn`, `P3_${i + 1}_KetQua`]).flat(), 'Ghi chu'];
+  const maxP1 = Math.max(0, ...sourceRecords.map(r => getRecordConfig(r).p1));
+  const maxP2 = Math.max(0, ...sourceRecords.map(r => getRecordConfig(r).p2));
+  const maxP3 = Math.max(0, ...sourceRecords.map(r => getRecordConfig(r).p3));
+  const detailHeader = ['STT', 'Phien', 'Mon', 'Phong', 'Lop', 'SBD', 'MaDe',
+    ...Array.from({ length: maxP1 }, (_, i) => `P1_${i + 1}`),
+    ...Array.from({ length: maxP2 }, (_, i) => ['a','b','c','d'].map(x => `P2_${i + 1}${x}`)).flat(),
+    ...Array.from({ length: maxP3 }, (_, i) => [`P3_${i + 1}_Cot1`, `P3_${i + 1}_Cot2`, `P3_${i + 1}_Cot3`, `P3_${i + 1}_Cot4`, `P3_${i + 1}_DauAm`, `P3_${i + 1}_ViTriPhay`, `P3_${i + 1}_DaDoc`, `P3_${i + 1}_DuDoan`, `P3_${i + 1}_DapAn`, `P3_${i + 1}_KetQua`]).flat(), 'Ghi chu'];
   const detail = [detailHeader];
   sourceRecords.forEach((r, i) => {
-    const row = [i + 1, r.room || '', r.className || '', r.sbd || '', r.examCode || ''];
-    for (let q = 0; q < config.p1; q++) row.push(r.p1?.[q] || '');
-    for (let q = 0; q < config.p2; q++) for (let j = 0; j < 4; j++) row.push(r.p2?.[q]?.[j] == null ? '' : r.p2[q][j] ? 'D' : 'S');
-    for (let q = 0; q < config.p3; q++) {
+    const cfg = getRecordConfig(r);
+    const row = [i + 1, sessionName(r.sessionId), r.subject || cfg.subject, r.room || '', r.className || '', r.sbd || '', r.examCode || ''];
+    for (let q = 0; q < maxP1; q++) row.push(q < cfg.p1 ? (r.p1?.[q] || '') : '');
+    for (let q = 0; q < maxP2; q++) for (let j = 0; j < 4; j++) row.push(q < cfg.p2 && r.p2?.[q]?.[j] != null ? (r.p2[q][j] ? 'D' : 'S') : '');
+    for (let q = 0; q < maxP3; q++) {
+      if (q >= cfg.p3) { row.push(...Array(10).fill('')); continue; }
       const detailP3 = r.p3Details?.[q];
       const statusLabel = detailP3?.result === 'CORRECT' ? 'Dung' : detailP3?.result === 'WRONG' ? 'Sai' : detailP3?.result === 'NO_READ' ? 'Chua doc' : 'Chua nhap dap an';
       const p3Meta = r.p3Meta?.[q] || {};
@@ -1174,12 +1382,12 @@ function exportExcel() {
   const wb = XLSX.utils.book_new();
   const rows = workbookRows(exportRecords);
   const ws1 = XLSX.utils.aoa_to_sheet(rows.summary);
-  ws1['!cols'] = [6, 28, 12, 12, 16, 10, 14, 13, 13, 24, 14, 13, 12, 16, 58].map(wch => ({ wch }));
+  ws1['!cols'] = [6, 28, 22, 12, 12, 16, 10, 14, 13, 13, 24, 14, 13, 12, 13, 16, 58].map(wch => ({ wch }));
   XLSX.utils.book_append_sheet(wb, ws1, 'Bang diem');
   const ws2 = XLSX.utils.aoa_to_sheet(rows.detail);
   ws2['!cols'] = rows.detail[0].map(() => ({ wch: 12 }));
   XLSX.utils.book_append_sheet(wb, ws2, 'Chi tiet dap an');
-  XLSX.writeFile(wb, `Bang_diem_${normalizeText(config.subject)}_${currentScopeLabel()}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  XLSX.writeFile(wb, `Bang_diem_${currentScopeLabel()}_${new Date().toISOString().slice(0, 10)}.xlsx`);
 }
 
 async function exportImages(mode = 'both') {
@@ -1194,12 +1402,12 @@ async function exportImages(mode = 'both') {
     for (const record of exportRecords) {
       const item = await getImage(record.id);
       if (!item) continue;
-      const base = `${String(count + 1).padStart(4, '0')}_P-${normalizeText(record.room || 'chua-gan')}_L-${normalizeText(record.className || 'chua-gan')}_SBD-${record.sbd || 'khong-ro'}_MD-${record.examCode || '????'}`;
+      const base = `${String(count + 1).padStart(4, '0')}_SES-${normalizeText(sessionName(record.sessionId))}_M-${normalizeText(record.subject || '')}_P-${normalizeText(record.room || 'chua-gan')}_L-${normalizeText(record.className || 'chua-gan')}_SBD-${record.sbd || 'khong-ro'}_MD-${record.examCode || '????'}`;
       if ((mode === 'both' || mode === 'original') && item.original) folderOriginal.file(`${base}.${extensionFor(item.original.type)}`, item.original);
       if ((mode === 'both' || mode === 'overlay') && item.overlay) folderOverlay.file(`${base}.${extensionFor(item.overlay.type)}`, item.overlay);
       count++;
     }
-    zip.file('README.txt', `Bo anh phieu TLTN\nMon: ${config.subject}\nSo phieu trong pham vi xuat: ${exportRecords.length}\nPhan loai xuat: ${currentScopeLabel()}\nThu muc anh_goc: anh chup goc.\nThu muc anh_da_cham: anh da can chinh va ve vong mau de doi soat.\n`);
+    zip.file('README.txt', `Bo anh phieu TLTN\nPhien: ${[...new Set(exportRecords.map(r => sessionName(r.sessionId)))].join(', ')}\nMon: ${[...new Set(exportRecords.map(r => r.subject || ''))].join(', ')}\nSo phieu trong pham vi xuat: ${exportRecords.length}\nPhan loai xuat: ${currentScopeLabel()}\nThu muc anh_goc: anh chup goc.\nThu muc anh_da_cham: anh da can chinh va ve vong mau de doi soat.\n`);
     const blob = await zip.generateAsync({ type: 'blob' });
     downloadBlob(blob, `Bo_anh_TLTN_${mode}_${currentScopeLabel()}_${Date.now()}.zip`);
     toast(`Đã đóng gói ${count} bộ ảnh theo phạm vi đang chọn.`);
@@ -1221,19 +1429,24 @@ function downloadBlob(blob, filename) {
 }
 
 async function clearResults() {
-  if (!records.length) return;
-  if (!confirm('Xóa toàn bộ kết quả và ảnh đã lưu trong phiên này? Thao tác không thể hoàn tác.')) return;
-  records = []; saveState();
-  try { await clearImageStore(); } catch (_) {}
+  const activeRecords = records.filter(r => r.sessionId === activeSessionId);
+  if (!activeRecords.length) return;
+  if (!confirm(`Xóa ${activeRecords.length} kết quả và ảnh của phiên “${getActiveSession()?.name || ''}”? Các phiên khác được giữ nguyên.`)) return;
+  const ids = activeRecords.map(r => r.id);
+  records = records.filter(r => r.sessionId !== activeSessionId);
+  saveState();
+  try { for (const id of ids) await deleteImage(id); } catch (_) {}
   updateResultsUI();
   $('lastScanCard').className = 'last-scan empty-state';
   $('lastScanCard').innerHTML = '<div class="empty-icon">▧</div><b>Chưa có phiếu</b><span>Ảnh và kết quả sẽ xuất hiện tại đây.</span>';
-  toast('Đã xóa dữ liệu phiên chấm.');
+  renderSessionSelect();
+  toast('Đã xóa kết quả của phiên hiện tại.');
 }
 
 async function restoreLastScan() {
-  if (!records.length) { updateResultsUI(); return; }
-  const last = records[records.length - 1];
+  const activeRecords = records.filter(r => r.sessionId === activeSessionId);
+  if (!activeRecords.length) { updateResultsUI(); return; }
+  const last = activeRecords[activeRecords.length - 1];
   try {
     const item = await getImage(last.id);
     if (item?.overlay) await renderLastScan(last, item.overlay);
@@ -1243,8 +1456,10 @@ async function restoreLastScan() {
 function wireEvents() {
   document.querySelectorAll('.step[data-step]').forEach(el => el.addEventListener('click', () => goToStep(el.dataset.step)));
   document.querySelectorAll('[data-goto]').forEach(el => el.addEventListener('click', () => goToStep(el.dataset.goto)));
-  $('subjectSelect').addEventListener('change', onSubjectChange);
-  ['countP1', 'countP2', 'countP3'].forEach(id => $(id).addEventListener('change', updateConfigCounts));
+  $('sessionSelect').addEventListener('change', () => switchSession($('sessionSelect').value));
+  $('newSessionSubjectSelect').addEventListener('change', renderNewSessionFields);
+  $('createSessionBtn').addEventListener('click', createNewSession);
+  $('reviewThreshold').addEventListener('change', updateReviewThreshold);
   $('keyCodeSelect').addEventListener('change', () => changeKeyCode($('keyCodeSelect').value));
   $('addCodeBtn').addEventListener('click', addExamCode);
   $('removeCodeBtn').addEventListener('click', removeExamCode);
@@ -1293,6 +1508,7 @@ async function initialize() {
   $('scanRoom').value = scanContext.room || '';
   $('scanClass').value = scanContext.className || '';
   fillSubjectSelect();
+  renderSessionSelect();
   updateKeyCodeSelect();
   renderKeyEditor();
   renderRosterSummary();
