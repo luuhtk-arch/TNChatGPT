@@ -116,3 +116,16 @@
 
 
 /* Native camera: direct video element, no software rotation or canvas preview. */
+
+
+/* Larger rectangular alignment targets: keep their centers on the original fiducial coordinates. */
+:root{--guide-target-w:56px;--guide-target-h:68px;}
+.guide-corner{width:var(--guide-target-w)!important;height:var(--guide-target-h)!important;border:4px solid rgba(255,255,255,.96)!important;border-radius:8px!important;background:transparent!important;box-shadow:0 1px 9px rgba(0,0,0,.72),0 0 0 1px rgba(0,0,0,.18);}
+.guide-corner.tl{left:calc(3.30% - 28px)!important;top:calc(2.70% - 34px)!important;right:auto!important;bottom:auto!important;}
+.guide-corner.tr{right:calc(3.57% - 28px)!important;top:calc(2.70% - 34px)!important;left:auto!important;bottom:auto!important;}
+.guide-corner.br{right:calc(3.57% - 28px)!important;bottom:calc(2.68% - 34px)!important;left:auto!important;top:auto!important;}
+.guide-corner.bl{left:calc(3.30% - 28px)!important;bottom:calc(2.68% - 34px)!important;right:auto!important;top:auto!important;}
+.guide-corner.matched{background:rgba(183,235,53,.22)!important;border-color:#b7eb35!important;box-shadow:0 0 0 5px rgba(183,235,53,.24),0 1px 9px rgba(0,0,0,.55);}
+@media(max-width:600px){
+  .guide-corner{border-width:3px!important;border-radius:7px!important;}
+}
