@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#123b34">
   <meta name="description" content="Ứng dụng chấm phiếu trắc nghiệm bằng camera, hỗ trợ hiệu chỉnh phiếu TLTN 2025.">
-  <title>OMR Chấm phiếu - Camera dọc, không tự xoay</title>
+  <title>OMR Chấm phiếu - Camera dọc toàn khung</title>
   <link rel="stylesheet" href="styles.css">
   <script defer src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
@@ -99,7 +99,7 @@
 
     <section id="step2" class="step-panel">
       <div class="section-heading">
-        <div><div class="eyebrow">BƯỚC 2 / CHẤM BÀI</div><h2>Đưa phiếu vào khung camera</h2><p>Giữ điện thoại và phiếu theo chiều dọc, trọn phiếu trong hình, đủ sáng và rõ nét. App không tự xoay ảnh; luồng camera ngang sẽ được báo để đổi sang chế độ dọc.</p></div>
+        <div><div class="eyebrow">BƯỚC 2 / CHẤM BÀI</div><h2>Đưa phiếu vào khung camera</h2><p>Giữ điện thoại và phiếu theo chiều dọc, trọn phiếu trong hình, đủ sáng và rõ nét. Nếu điện thoại trả luồng camera ngang, app chuẩn hóa một lần sang khung dọc để vùng xem lớn và ảnh chấm cùng hướng.</p></div>
         <span class="live-tag"><i></i> AUTO SCAN SẴN SÀNG</span>
       </div>
       <div class="camera-grid">
@@ -118,12 +118,12 @@
               <div class="guide-corner tr" data-corner="1"></div>
               <div class="guide-corner br" data-corner="2"></div>
               <div class="guide-corner bl" data-corner="3"></div>
-              <div class="guide-center" id="guideCenter"><span>Canh ít nhất 3/4 ô vuông đen</span><small>Ô khớp chuyển xanh lá chuối · đủ 3 góc sẽ tự chấm</small></div>
+              <div class="guide-center" id="guideCenter"><span>Canh ít nhất 3/4 ô vuông đen</span><small>Ô khớp chuyển xanh lá chuối · khung camera dọc lớn · đủ 3 góc sẽ tự chấm</small></div>
             </div>
             <div class="camera-overlay-status" id="qualityStatus"><span class="status-dot"></span><span>Chờ camera</span></div>
           </div>
           <div class="camera-controls"><button id="captureBtn" class="button button-capture" type="button" disabled><span class="shutter"></span> Chụp và chấm</button><label class="button button-quiet file-button">Chọn ảnh phiếu<input id="imageFiles" type="file" accept="image/*" multiple hidden></label><button id="stopCameraBtn" class="button button-quiet" type="button" disabled>Đóng camera</button></div>
-          <div class="camera-tip"><span>⌁</span><span>Giữ điện thoại và phiếu theo chiều dọc. Canh các ô vuông đen ngoài phiếu vào 4 ô viền trong suốt trên màn hình. Ô khớp chuyển xanh lá chuối; khi khớp ít nhất 3/4 góc và ảnh đủ nét, app tự chấm rồi phát âm báo để chuyển phiếu tiếp theo. App không tự xoay ảnh; nếu luồng camera ngang, hãy chuyển camera/thiết bị sang chế độ dọc. Tắt “Tự động chấm” để dùng nút chụp thủ công.</span></div>
+          <div class="camera-tip"><span>⌁</span><span>Giữ điện thoại và phiếu theo chiều dọc. Canh các ô vuông đen ngoài phiếu vào 4 ô viền trong suốt trên màn hình. Ô khớp chuyển xanh lá chuối; khi khớp ít nhất 3/4 góc và ảnh đủ nét, app tự chấm rồi phát âm báo để chuyển phiếu tiếp theo. Nếu camera trả luồng ngang 16:9, app xoay khung nguồn một lần trước khi hiển thị/chụp để phiếu luôn đứng dọc; bộ chấm không xoay lại lần thứ hai. Tắt “Tự động chấm” để dùng nút chụp thủ công.</span></div>
         </div>
         <aside class="panel scan-side">
           <div class="panel-kicker">TRẠNG THÁI QUÉT</div>
@@ -172,6 +172,6 @@
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <div class="help-modal" id="helpModal" aria-hidden="true"><div class="help-card"><button id="closeHelpBtn" class="icon-btn" type="button">×</button><div class="eyebrow">HƯỚNG DẪN NHANH</div><h3>Quy trình chấm phiếu</h3><ol><li>Chọn môn, số câu và nhập đáp án theo từng mã đề hoặc nạp file Excel.</li><li>Nhập phòng/lớp (nếu cần), giữ điện thoại và phiếu theo chiều dọc, mở camera và canh các ô vuông đen ngoài phiếu vào 4 ô viền trong suốt. Ô nào khớp sẽ chuyển xanh lá chuối. App không tự xoay ảnh; nếu luồng camera ngang, hãy đổi sang chế độ dọc.</li><li>Khi khớp ít nhất 3/4 góc, đủ mốc và ảnh rõ, app tự chấm nếu bật “Tự động”. Có thể tắt để chụp thủ công. Sau khi chấm, app phát âm báo và chờ phiếu kế tiếp.</li><li>Kiểm tra các cảnh báo màu cam/đỏ; nhấn vào dòng kết quả để sửa SBD, mã đề hoặc câu trả lời.</li><li>Xuất Excel và bộ ảnh gốc/ảnh đã chấm để lưu trữ, đối soát.</li></ol><p class="help-foot">Ảnh và đáp án được xử lý trong trình duyệt. Không gửi ảnh lên máy chủ của ứng dụng.</p></div></div>
+  <div class="help-modal" id="helpModal" aria-hidden="true"><div class="help-card"><button id="closeHelpBtn" class="icon-btn" type="button">×</button><div class="eyebrow">HƯỚNG DẪN NHANH</div><h3>Quy trình chấm phiếu</h3><ol><li>Chọn môn, số câu và nhập đáp án theo từng mã đề hoặc nạp file Excel.</li><li>Nhập phòng/lớp (nếu cần), giữ điện thoại và phiếu theo chiều dọc, mở camera và canh các ô vuông đen ngoài phiếu vào 4 ô viền trong suốt. Ô nào khớp sẽ chuyển xanh lá chuối. Nếu camera trả luồng ngang 16:9, app xoay nguồn đúng một lần sang dọc; ảnh lưu, ảnh kiểm tra và bộ chấm dùng cùng chiều, không xoay thêm lần nữa.</li><li>Khi khớp ít nhất 3/4 góc, đủ mốc và ảnh rõ, app tự chấm nếu bật “Tự động”. Có thể tắt để chụp thủ công. Sau khi chấm, app phát âm báo và chờ phiếu kế tiếp.</li><li>Kiểm tra các cảnh báo màu cam/đỏ; nhấn vào dòng kết quả để sửa SBD, mã đề hoặc câu trả lời.</li><li>Xuất Excel và bộ ảnh gốc/ảnh đã chấm để lưu trữ, đối soát.</li></ol><p class="help-foot">Ảnh và đáp án được xử lý trong trình duyệt. Không gửi ảnh lên máy chủ của ứng dụng.</p></div></div>
 </body>
 </html>

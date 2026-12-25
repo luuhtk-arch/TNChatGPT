@@ -546,7 +546,7 @@ function qualityForBitmap(bitmap) {
   return {
     ok, markerCount, fiducialCount: pairs.length, sharpness: Math.round(blur), orientation: 0,
     cornerMatches, matchedCornerCount, allCornersMatched, enoughCornersMatched,
-    reason: !portraitFeed ? 'Camera đang trả khung ngang. Hãy giữ điện thoại dọc; app không tự xoay ảnh.'
+    reason: !portraitFeed ? 'Khung hình camera chưa được chuẩn hóa sang chiều dọc; hãy mở lại camera.'
       : pairs.length < 5 ? 'Chưa thấy đủ các ô vuông đen lớn/nhỏ để canh phiếu'
       : !enoughCornersMatched ? `Canh ít nhất 3/4 góc · hiện khớp ${matchedCornerCount}/4`
       : blur <= 16 ? 'Đã khớp ít nhất 3 góc nhưng ảnh chưa đủ nét, giữ máy chắc hơn'
