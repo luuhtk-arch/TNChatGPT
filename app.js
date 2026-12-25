@@ -798,10 +798,9 @@ function updateQualityUI(result) {
 }
 
 function getCameraPortraitRotation(video) {
-  // Xiaomi/Android browsers may expose a landscape sensor stream while the
-  // device is physically upright. Normalize the actual pixels, not just the
-  // CSS box, so preview, quality gate, saved image and OMR share one portrait frame.
-  return video && video.videoWidth > video.videoHeight ? 90 : 0;
+  // Preserve the exact orientation and pixel order supplied by the camera.
+  // Never rotate 90/180/270 degrees in the live capture pipeline.
+  return 0;
 }
 
 function getRotatedDimensions(width, height, rotation) {
@@ -861,12 +860,11 @@ async function createPortraitCameraBitmap(video, maxWidth = 720) {
 
 function updateCameraRotationLabel() {
   const angle = cameraRotation;
-  $('rotateCameraBtn')?.setAttribute('aria-label', `Đổi chiều xoay hình camera; hiện tại ${angle} độ`);
-  if ($('rotateCameraBtn')) $('rotateCameraBtn').textContent = `↻ ${angle}°`;
+  // Rotation control is intentionally absent; report native dimensions only.
   const video = $('cameraVideo');
   if (video?.videoWidth && video?.videoHeight) {
     const dims = getRotatedDimensions(video.videoWidth, video.videoHeight, angle);
-    $('cameraSubline').textContent = `Nguồn ${video.videoWidth}×${video.videoHeight} → hình dọc ${dims.width}×${dims.height} · xoay ${angle}°`;
+    $('cameraSubline').textContent = `Nguồn camera ${video.videoWidth}×${video.videoHeight} · giữ nguyên 0°`;
   }
 }
 
@@ -913,13 +911,12 @@ function layoutCameraGuide() {
 }
 
 function flipCameraPreviewDirection() {
-  if (!cameraStream) return;
-  cameraManualFlip = !cameraManualFlip;
-  // Keep portrait shape but allow switching clockwise/counter-clockwise when
-  // a device/browser reports the sensor's rotation in the opposite direction.
-  if (cameraBaseRotation === 90) cameraRotation = cameraManualFlip ? 270 : 90;
-  else cameraRotation = cameraManualFlip ? 180 : 0;
+  // Rotation is intentionally disabled: camera pixels must remain untouched.
+  cameraRotation = 0;
+  cameraBaseRotation = 0;
+  cameraManualFlip = false;
   layoutCameraGuide();
+  toast('Đang giữ nguyên chiều gốc của camera (0°).');
 }
 
 async function startCamera() {
@@ -931,16 +928,9 @@ async function startCamera() {
     const cameraVideo = $('cameraVideo');
     const preferredConstraints = {
       audio: false,
-      // Request a native portrait/cropped stream when the device supports it.
-      // If the browser still returns landscape pixels, layoutCameraGuide()
-      // applies one matching 90° normalization to preview and saved frames.
-      video: {
-        facingMode: { ideal: 'environment' },
-        width: { ideal: 1080 }, height: { ideal: 1920 },
-        aspectRatio: { ideal: 9 / 16 },
-        resizeMode: { ideal: 'crop-and-scale' },
-        frameRate: { ideal: 30, max: 30 }
-      }
+      // Ask for the rear camera only. Do not request portrait cropping or
+      // impose an aspect ratio: keep the native stream dimensions/orientation.
+      video: { facingMode: { ideal: 'environment' }, frameRate: { ideal: 30, max: 30 } }
     };
     try {
       cameraStream = await navigator.mediaDevices.getUserMedia(preferredConstraints);
@@ -949,7 +939,7 @@ async function startCamera() {
       try {
         cameraStream = await navigator.mediaDevices.getUserMedia({
           audio: false,
-          video: { facingMode: { ideal: 'environment' }, aspectRatio: { ideal: 9 / 16 }, resizeMode: { ideal: 'crop-and-scale' } }
+          video: { facingMode: { ideal: 'environment' } }
         });
       } catch (secondError) {
         console.warn('Camera constraints fallback:', secondError);
@@ -968,8 +958,7 @@ async function startCamera() {
     document.body.classList.add('camera-live');
     layoutCameraGuide();
     $('startCameraBtn').disabled = true; $('stopCameraBtn').disabled = false; $('captureBtn').disabled = true;
-    $('rotateCameraBtn').disabled = false;
-    cancelAnimationFrame(cameraPreviewFrame);
+      cancelAnimationFrame(cameraPreviewFrame);
     cameraPreviewLastDraw = 0;
     renderCameraPreview();
     layoutCameraGuide();
@@ -1028,7 +1017,6 @@ function stopCamera() {
   video.classList.remove('camera-source-hidden');
   const preview = $('cameraPreviewCanvas');
   if (preview) { preview.width = 1; preview.height = 1; }
-  $('rotateCameraBtn').disabled = true;
   $('startCameraBtn').disabled = false; $('stopCameraBtn').disabled = true; $('captureBtn').disabled = true;
   $('cameraSubline').textContent = 'Chưa kết nối camera';
   $('qualityStatus').classList.remove('good'); $('qualityStatus').innerHTML = '<span class="status-dot"></span><span>Camera đã đóng</span>';
@@ -1039,10 +1027,8 @@ async function captureAndScan(fromAuto = false) {
   if (!cameraStream || scanBusy) return;
   const video = $('cameraVideo');
   const canvas = $('cameraCanvas');
-  // Normalize a landscape sensor stream into portrait exactly once. The
-  // preview, original JPEG, quality gate and scanner now share these pixels;
-  // the worker is explicitly kept at orientation 0 so it cannot turn them again.
-  drawCameraFrame(canvas, video, cameraRotation, 0);
+  // Save the exact native camera frame without any 90/180/270-degree rotation.
+  drawCameraFrame(canvas, video, 0, 0);
   const bitmap = await createImageBitmap(canvas);
   const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.94));
   if (!blob) { bitmap.close?.(); toast('Không tạo được ảnh từ camera.'); return; }
@@ -1368,7 +1354,6 @@ function wireEvents() {
   $('startCameraBtn').addEventListener('click', startCamera);
   $('stopCameraBtn').addEventListener('click', stopCamera);
   $('captureBtn').addEventListener('click', () => captureAndScan(false));
-  $('rotateCameraBtn')?.addEventListener('click', flipCameraPreviewDirection);
   $('autoMode').addEventListener('change', () => {
     stableSince = 0;
     if ($('autoMode').checked) {
