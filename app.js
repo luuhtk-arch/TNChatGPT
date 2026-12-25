@@ -36,7 +36,11 @@ let keyTab = 'p1';
 let records = [];
 let currentEditId = null;
 let cameraStream = null;
-let cameraRotation = 0; // Rotation applied once to raw landscape camera frames for portrait preview/capture.
+let cameraRotation = 0; // One normalized rotation shared by preview, quality gate and capture.
+let cameraBaseRotation = 0;
+let cameraManualFlip = false;
+let cameraPreviewFrame = 0;
+let cameraPreviewLastDraw = 0;
 let qualityCanvas = null;
 let qualityTimer = null;
 let qualityBusy = false;
@@ -794,35 +798,59 @@ function updateQualityUI(result) {
 }
 
 function getCameraPortraitRotation(video) {
-  // Mobile devices often expose the rear sensor as a landscape 16:9 stream
-  // even while the phone is held upright. Rotate that raw frame once here so
-  // preview, saved original and OMR worker all receive the same portrait image.
+  // Xiaomi/Android browsers may expose a landscape sensor stream while the
+  // device is physically upright. Normalize the actual pixels, not just the
+  // CSS box, so preview, quality gate, saved image and OMR share one portrait frame.
   return video && video.videoWidth > video.videoHeight ? 90 : 0;
+}
+
+function getRotatedDimensions(width, height, rotation) {
+  return (rotation === 90 || rotation === 270)
+    ? { width: height, height: width }
+    : { width, height };
 }
 
 function drawCameraFrame(canvas, video, rotation = cameraRotation, maxWidth = 0) {
   const sourceW = video.videoWidth, sourceH = video.videoHeight;
-  const rotated = rotation === 90 || rotation === 270;
-  const outW = rotated ? sourceH : sourceW;
-  const outH = rotated ? sourceW : sourceH;
-  const scale = maxWidth > 0 ? Math.min(1, maxWidth / outW) : 1;
-  canvas.width = Math.max(1, Math.round(outW * scale));
-  canvas.height = Math.max(1, Math.round(outH * scale));
+  if (!sourceW || !sourceH) return canvas;
+  const dims = getRotatedDimensions(sourceW, sourceH, rotation);
+  const scale = maxWidth > 0 ? Math.min(1, maxWidth / dims.width) : 1;
+  const targetW = Math.max(1, Math.round(dims.width * scale));
+  const targetH = Math.max(1, Math.round(dims.height * scale));
+  // Avoid resetting the canvas bitmap on every animation frame.
+  if (canvas.width !== targetW) canvas.width = targetW;
+  if (canvas.height !== targetH) canvas.height = targetH;
   const ctx = canvas.getContext('2d', { alpha: false });
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.clearRect(0, 0, targetW, targetH);
   if (rotation === 90) {
-    ctx.translate(canvas.width, 0);
+    ctx.translate(targetW, 0);
     ctx.rotate(Math.PI / 2);
-    ctx.drawImage(video, 0, 0, canvas.height, canvas.width);
+    ctx.drawImage(video, 0, 0, targetH, targetW);
   } else if (rotation === 270) {
-    ctx.translate(0, canvas.height);
+    ctx.translate(0, targetH);
     ctx.rotate(-Math.PI / 2);
-    ctx.drawImage(video, 0, 0, canvas.height, canvas.width);
+    ctx.drawImage(video, 0, 0, targetH, targetW);
+  } else if (rotation === 180) {
+    ctx.translate(targetW, targetH);
+    ctx.rotate(Math.PI);
+    ctx.drawImage(video, 0, 0, targetW, targetH);
   } else {
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    ctx.drawImage(video, 0, 0, targetW, targetH);
   }
   return canvas;
+}
+
+function renderCameraPreview(timestamp = 0) {
+  if (!cameraStream) return;
+  const video = $('cameraVideo');
+  const preview = $('cameraPreviewCanvas');
+  // 30 fps is sufficient for document positioning and keeps mid-range phones cool.
+  if (timestamp - cameraPreviewLastDraw >= 33 && video?.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && preview) {
+    drawCameraFrame(preview, video, cameraRotation, 0);
+    cameraPreviewLastDraw = timestamp;
+  }
+  cameraPreviewFrame = requestAnimationFrame(renderCameraPreview);
 }
 
 async function createPortraitCameraBitmap(video, maxWidth = 720) {
@@ -831,26 +859,35 @@ async function createPortraitCameraBitmap(video, maxWidth = 720) {
   return createImageBitmap(qualityCanvas);
 }
 
+function updateCameraRotationLabel() {
+  const angle = cameraRotation;
+  $('rotateCameraBtn')?.setAttribute('aria-label', `Đổi chiều xoay hình camera; hiện tại ${angle} độ`);
+  if ($('rotateCameraBtn')) $('rotateCameraBtn').textContent = `↻ ${angle}°`;
+  const video = $('cameraVideo');
+  if (video?.videoWidth && video?.videoHeight) {
+    const dims = getRotatedDimensions(video.videoWidth, video.videoHeight, angle);
+    $('cameraSubline').textContent = `Nguồn ${video.videoWidth}×${video.videoHeight} → hình dọc ${dims.width}×${dims.height} · xoay ${angle}°`;
+  }
+}
+
 function layoutCameraGuide() {
   const stage = $('cameraStage'), video = $('cameraVideo'), guide = $('cameraGuide');
   if (!stage || !video || !guide || !video.videoWidth || !video.videoHeight) return;
   const sw = stage.clientWidth, sh = stage.clientHeight;
-  cameraRotation = getCameraPortraitRotation(video);
-  const rotated = cameraRotation === 90 || cameraRotation === 270;
-  const displayW = rotated ? video.videoHeight : video.videoWidth;
-  const displayH = rotated ? video.videoWidth : video.videoHeight;
-  const scale = Math.min(sw / displayW, sh / displayH);
-  const contentW = displayW * scale, contentH = displayH * scale;
+  const dims = getRotatedDimensions(video.videoWidth, video.videoHeight, cameraRotation);
+  const scale = Math.min(sw / dims.width, sh / dims.height);
+  const contentW = dims.width * scale, contentH = dims.height * scale;
 
-  // Size the unrotated video element to the source pixels, then rotate its
-  // displayed bounds. This fills the portrait viewport instead of shrinking
-  // a 16:9 landscape strip inside a tall screen.
-  video.style.right = 'auto'; video.style.bottom = 'auto';
-  video.style.left = '50%'; video.style.top = '50%';
-  video.style.width = `${video.videoWidth * scale}px`;
-  video.style.height = `${video.videoHeight * scale}px`;
-  video.style.objectFit = 'fill';
-  video.style.transform = `translate(-50%, -50%)${cameraRotation ? ` rotate(${cameraRotation}deg)` : ''}`;
+  // The visible preview is a canvas containing rotated pixels. Do not rely on
+  // CSS transform of <video>: some Android/Xiaomi WebViews keep the video image
+  // landscape even when its element's box is portrait.
+  const preview = $('cameraPreviewCanvas');
+  if (preview) {
+    preview.style.width = '100%';
+    preview.style.height = '100%';
+    drawCameraFrame(preview, video, cameraRotation, 0);
+  }
+  video.classList.add('camera-source-hidden');
 
   const ratio = 1863 / 2705;
   const guideW = Math.min(contentW * 0.90, contentH * 0.90 * ratio);
@@ -860,11 +897,17 @@ function layoutCameraGuide() {
   guide.style.height = `${guideH}px`;
   guide.style.left = `${(sw - guideW) / 2}px`;
   guide.style.top = `${(sh - guideH) / 2}px`;
+  updateCameraRotationLabel();
+}
 
-  const feedWidth = video.videoWidth, feedHeight = video.videoHeight;
-  $('cameraSubline').textContent = cameraRotation
-    ? `Nguồn ${feedWidth}×${feedHeight} · hiển thị dọc ${video.videoHeight}×${video.videoWidth}`
-    : `Camera sau · khung dọc ${feedWidth}×${feedHeight}`;
+function flipCameraPreviewDirection() {
+  if (!cameraStream) return;
+  cameraManualFlip = !cameraManualFlip;
+  // Keep portrait shape but allow switching clockwise/counter-clockwise when
+  // a device/browser reports the sensor's rotation in the opposite direction.
+  if (cameraBaseRotation === 90) cameraRotation = cameraManualFlip ? 270 : 90;
+  else cameraRotation = cameraManualFlip ? 180 : 0;
+  layoutCameraGuide();
 }
 
 async function startCamera() {
@@ -906,10 +949,17 @@ async function startCamera() {
     if (!cameraVideo.videoWidth || !cameraVideo.videoHeight) {
       await new Promise(resolve => cameraVideo.addEventListener('loadedmetadata', resolve, { once: true }));
     }
-    cameraVideo.style.objectFit = 'fill';
+    cameraVideo.classList.add('camera-source-hidden');
+    cameraBaseRotation = getCameraPortraitRotation(cameraVideo);
+    cameraManualFlip = false;
+    cameraRotation = cameraBaseRotation;
     document.body.classList.add('camera-live');
     layoutCameraGuide();
     $('startCameraBtn').disabled = true; $('stopCameraBtn').disabled = false; $('captureBtn').disabled = true;
+    $('rotateCameraBtn').disabled = false;
+    cancelAnimationFrame(cameraPreviewFrame);
+    cameraPreviewLastDraw = 0;
+    renderCameraPreview();
     layoutCameraGuide();
     try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); await audioCtx.resume(); } catch (_) {}
     autoLocked = false; stableSince = 0; badQualityFrames = 0;
@@ -954,11 +1004,19 @@ function stopCamera() {
   if (cameraStream) cameraStream.getTracks().forEach(t => t.stop());
   cameraStream = null;
   cameraRotation = 0;
+  cameraBaseRotation = 0;
+  cameraManualFlip = false;
+  cancelAnimationFrame(cameraPreviewFrame);
+  cameraPreviewFrame = 0;
+  cameraPreviewLastDraw = 0;
   qualityCanvas = null;
   document.body.classList.remove('camera-live');
   const video = $('cameraVideo');
   video.srcObject = null;
-  ['width','height','left','top','right','bottom','transform','object-fit'].forEach(name => video.style.removeProperty(name));
+  video.classList.remove('camera-source-hidden');
+  const preview = $('cameraPreviewCanvas');
+  if (preview) { preview.width = 1; preview.height = 1; }
+  $('rotateCameraBtn').disabled = true;
   $('startCameraBtn').disabled = false; $('stopCameraBtn').disabled = true; $('captureBtn').disabled = true;
   $('cameraSubline').textContent = 'Chưa kết nối camera';
   $('qualityStatus').classList.remove('good'); $('qualityStatus').innerHTML = '<span class="status-dot"></span><span>Camera đã đóng</span>';
@@ -1298,6 +1356,7 @@ function wireEvents() {
   $('startCameraBtn').addEventListener('click', startCamera);
   $('stopCameraBtn').addEventListener('click', stopCamera);
   $('captureBtn').addEventListener('click', () => captureAndScan(false));
+  $('rotateCameraBtn')?.addEventListener('click', flipCameraPreviewDirection);
   $('autoMode').addEventListener('change', () => {
     stableSince = 0;
     if ($('autoMode').checked) {
@@ -1340,8 +1399,14 @@ async function initialize() {
   wireEvents();
   recalculateAll();
   await restoreLastScan();
-  $('cameraVideo').addEventListener('loadedmetadata', layoutCameraGuide);
-  $('cameraVideo').addEventListener('resize', layoutCameraGuide);
+  $('cameraVideo').addEventListener('loadedmetadata', () => {
+    cameraBaseRotation = getCameraPortraitRotation($('cameraVideo'));
+    cameraManualFlip = false; cameraRotation = cameraBaseRotation; layoutCameraGuide();
+  });
+  $('cameraVideo').addEventListener('resize', () => {
+    cameraBaseRotation = getCameraPortraitRotation($('cameraVideo'));
+    cameraManualFlip = false; cameraRotation = cameraBaseRotation; layoutCameraGuide();
+  });
   window.addEventListener('resize', layoutCameraGuide);
   window.addEventListener('orientationchange', () => setTimeout(layoutCameraGuide, 150));
   screen.orientation?.addEventListener?.('change', () => setTimeout(layoutCameraGuide, 150));

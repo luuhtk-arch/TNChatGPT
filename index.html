@@ -104,14 +104,15 @@
       </div>
       <div class="camera-grid">
         <div class="panel camera-panel">
-          <div class="camera-head"><div><b>Camera chấm bài</b><small id="cameraSubline">Chưa kết nối camera</small></div><div class="camera-head-actions"><label class="switch-label"><input id="autoMode" type="checkbox" checked><span class="switch"></span><b>Tự động chấm</b></label><button id="startCameraBtn" class="button button-primary" type="button">Mở camera</button></div></div>
+          <div class="camera-head"><div><b>Camera chấm bài</b><small id="cameraSubline">Chưa kết nối camera</small></div><div class="camera-head-actions"><label class="switch-label"><input id="autoMode" type="checkbox" checked><span class="switch"></span><b>Tự động chấm</b></label><button id="rotateCameraBtn" class="button button-quiet camera-rotate-button" type="button" disabled>↻ 90°</button><button id="startCameraBtn" class="button button-primary" type="button">Mở camera</button></div></div>
           <div class="scan-context-row">
             <label>Phòng / Số phòng<input id="scanRoom" class="control" type="text" maxlength="40" placeholder="VD: 101 hoặc P.01"></label>
             <label>Lớp<input id="scanClass" class="control" type="text" maxlength="40" placeholder="VD: 12A1"></label>
             <small>Thông tin này được gắn vào các phiếu chấm tiếp theo.</small>
           </div>
           <div class="camera-stage" id="cameraStage">
-            <video id="cameraVideo" playsinline muted></video>
+            <video id="cameraVideo" class="camera-source-hidden" playsinline muted></video>
+            <canvas id="cameraPreviewCanvas" class="camera-preview" aria-label="Hình camera đã chuẩn hóa theo chiều dọc"></canvas>
             <canvas id="cameraCanvas" hidden></canvas>
             <div class="camera-guide" id="cameraGuide">
               <div class="guide-corner tl" data-corner="0"></div>
@@ -123,7 +124,7 @@
             <div class="camera-overlay-status" id="qualityStatus"><span class="status-dot"></span><span>Chờ camera</span></div>
           </div>
           <div class="camera-controls"><button id="captureBtn" class="button button-capture" type="button" disabled><span class="shutter"></span> Chụp và chấm</button><label class="button button-quiet file-button">Chọn ảnh phiếu<input id="imageFiles" type="file" accept="image/*" multiple hidden></label><button id="stopCameraBtn" class="button button-quiet" type="button" disabled>Đóng camera</button></div>
-          <div class="camera-tip"><span>⌁</span><span>Giữ điện thoại và phiếu theo chiều dọc. Canh các ô vuông đen ngoài phiếu vào 4 ô viền trong suốt trên màn hình. Ô khớp chuyển xanh lá chuối; khi khớp ít nhất 3/4 góc và ảnh đủ nét, app tự chấm rồi phát âm báo để chuyển phiếu tiếp theo. Nếu camera trả luồng ngang 16:9, app xoay khung nguồn một lần trước khi hiển thị/chụp để phiếu luôn đứng dọc; bộ chấm không xoay lại lần thứ hai. Tắt “Tự động chấm” để dùng nút chụp thủ công.</span></div>
+          <div class="camera-tip"><span>⌁</span><span>Giữ điện thoại và phiếu theo chiều dọc. Canh các ô vuông đen ngoài phiếu vào 4 ô viền trong suốt trên màn hình. Ô khớp chuyển xanh lá chuối; khi khớp ít nhất 3/4 góc và ảnh đủ nét, app tự chấm rồi phát âm báo để chuyển phiếu tiếp theo. Nếu hình vẫn nằm ngang hoặc bị ngược chiều, bấm nút ↻ để đổi chiều xoay; app xoay trực tiếp điểm ảnh trước khi hiển thị, chụp và chấm. Tắt “Tự động chấm” để dùng nút chụp thủ công.</span></div>
         </div>
         <aside class="panel scan-side">
           <div class="panel-kicker">TRẠNG THÁI QUÉT</div>
