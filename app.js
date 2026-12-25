@@ -787,37 +787,28 @@ function updateQualityUI(result) {
   $('sharpnessQuality').textContent = result.sharpness ? `${result.sharpness} ${result.sharpness > 16 ? '· đạt' : '· mờ'}` : 'Chưa có';
   const matched = Number(result.matchedCornerCount ?? cornerMatches.filter(Boolean).length);
   $('alignQuality').textContent = result.ok ? `Đủ ${matched}/4 góc · sẵn sàng` : `Khớp ${matched}/4 góc`;
-  const video = $('cameraVideo');
-  if (video && Number.isFinite(Number(result.orientation))) {
-    const nextRotation = String(Number(result.orientation));
-    if (video.dataset.scanRotation !== nextRotation) {
-      video.dataset.scanRotation = nextRotation;
-      layoutCameraGuide();
-    }
-  }
+  // Camera orientation is deliberately locked to the portrait feed (0°).
+  // We never rotate the preview or the captured photo automatically.
 }
 
 function layoutCameraGuide() {
   const stage = $('cameraStage'), video = $('cameraVideo'), guide = $('cameraGuide');
   if (!stage || !video || !guide || !video.videoWidth || !video.videoHeight) return;
   const sw = stage.clientWidth, sh = stage.clientHeight;
-  const rotation = Number(video.dataset.scanRotation ?? (video.videoWidth >= video.videoHeight ? 90 : 0));
-  const quarterTurn = rotation === 90 || rotation === 270;
-  const orientedW = quarterTurn ? video.videoHeight : video.videoWidth;
-  const orientedH = quarterTurn ? video.videoWidth : video.videoHeight;
-  const scale = Math.min(sw / orientedW, sh / orientedH);
-  const contentW = orientedW * scale, contentH = orientedH * scale;
+  const scale = Math.min(sw / video.videoWidth, sh / video.videoHeight);
+  const contentW = video.videoWidth * scale, contentH = video.videoHeight * scale;
   const contentLeft = (sw - contentW) / 2, contentTop = (sh - contentH) / 2;
 
-  // Rotate only the live preview. Captured pixels stay untouched and the worker
-  // applies the same orientation before reading the form.
+  // Keep the live feed and captured pixels in the exact same, unrotated
+  // portrait coordinate system. A landscape feed is rejected by the quality
+  // gate with an instruction to hold the phone vertically.
   video.style.right = 'auto'; video.style.bottom = 'auto';
   video.style.left = '50%'; video.style.top = '50%';
-  video.style.width = `${quarterTurn ? sh : sw}px`;
-  video.style.height = `${quarterTurn ? sw : sh}px`;
-  video.style.transform = `translate(-50%, -50%) rotate(${rotation}deg)`;
+  video.style.width = `${sw}px`;
+  video.style.height = `${sh}px`;
+  video.style.transform = 'translate(-50%, -50%)';
 
-  const ratio = 1863 / 2705; // The answer sheet and guide are always portrait.
+  const ratio = 1863 / 2705;
   const guideW = Math.min(contentW * 0.90, contentH * 0.90 * ratio);
   const guideH = guideW / ratio;
   guide.classList.remove('landscape-feed');
@@ -836,16 +827,29 @@ async function startCamera() {
     const cameraVideo = $('cameraVideo');
     const preferredConstraints = {
       audio: false,
-      // Do not force a portrait aspect ratio on the sensor. Many phones expose
-      // a landscape sensor stream even while held upright; the OMR worker and
-      // preview rotate it consistently after reading the fiducials.
-      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30, max: 30 } }
+      // Ask the camera for a portrait stream. The app intentionally does not
+      // auto-rotate frames; the sheet, preview, saved photo and scanner all use
+      // the same top-to-bottom orientation.
+      video: {
+        facingMode: { ideal: 'environment' },
+        width: { ideal: 1080 }, height: { ideal: 1920 },
+        aspectRatio: { ideal: 9 / 16 },
+        frameRate: { ideal: 30, max: 30 }
+      }
     };
     try {
       cameraStream = await navigator.mediaDevices.getUserMedia(preferredConstraints);
     } catch (firstError) {
-      console.warn('Camera constraints fallback:', firstError);
-      cameraStream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' } } });
+      console.warn('Portrait camera constraints fallback:', firstError);
+      try {
+        cameraStream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: { facingMode: { ideal: 'environment' }, aspectRatio: { ideal: 9 / 16 } }
+        });
+      } catch (secondError) {
+        console.warn('Camera constraints fallback:', secondError);
+        cameraStream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' } } });
+      }
     }
     cameraVideo.srcObject = cameraStream;
     await cameraVideo.play();
@@ -853,10 +857,13 @@ async function startCamera() {
       await new Promise(resolve => cameraVideo.addEventListener('loadedmetadata', resolve, { once: true }));
     }
     cameraVideo.style.objectFit = 'contain';
-    cameraVideo.dataset.scanRotation = String(cameraVideo.videoWidth >= cameraVideo.videoHeight ? 90 : 0);
     layoutCameraGuide();
     $('startCameraBtn').disabled = true; $('stopCameraBtn').disabled = false; $('captureBtn').disabled = true;
-    $('cameraSubline').textContent = 'Camera sau đang hoạt động';
+    const feedWidth = cameraVideo.videoWidth;
+    const feedHeight = cameraVideo.videoHeight;
+    $('cameraSubline').textContent = feedWidth > feedHeight
+      ? `Luồng camera ngang ${feedWidth}×${feedHeight} · hãy chọn camera/chế độ dọc`
+      : `Camera sau · khung dọc ${feedWidth}×${feedHeight}`;
     try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); await audioCtx.resume(); } catch (_) {}
     autoLocked = false; stableSince = 0; badQualityFrames = 0;
     clearTimeout(qualityTimer); pollCameraQuality();
@@ -910,14 +917,18 @@ async function captureAndScan(fromAuto = false) {
   if (!cameraStream || scanBusy) return;
   const video = $('cameraVideo');
   const canvas = $('cameraCanvas');
+  // Save exactly the unrotated pixels shown by the portrait preview.
+  // Do not apply a second software rotation during capture or scanning.
   canvas.width = video.videoWidth; canvas.height = video.videoHeight;
-  const ctx = canvas.getContext('2d'); ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
   const bitmap = await createImageBitmap(canvas);
   const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.94));
   if (!blob) { bitmap.close?.(); toast('Không tạo được ảnh từ camera.'); return; }
   $('captureBtn').disabled = true;
   if (fromAuto) $('qualityStatus').innerHTML = '<span class="status-dot"></span><span>Đã nhận phiếu · đang chấm…</span>';
-  await processPhoto(bitmap, blob, `camera_${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`, { orientation: Number(video.dataset.scanRotation || 0) });
+  await processPhoto(bitmap, blob, `camera_${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`, { orientation: 0 });
   // Avoid rescanning the same sheet while it remains in view.
   autoLocked = true;
   stableSince = 0;

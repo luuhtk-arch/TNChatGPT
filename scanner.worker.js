@@ -526,9 +526,10 @@ function analyzeBlur(gray, w, h) {
 }
 
 function qualityForBitmap(bitmap) {
-  // The preview is oriented to the same portrait form frame used by the worker.
-  const angles = bitmap.width >= bitmap.height ? [90, 270] : [0, 180];
-  const best = chooseOrientation(bitmap, 720, angles);
+  // Live camera uses one fixed orientation only: 0 degrees. This prevents the
+  // sheet from being silently turned between preview, captured original and
+  // OMR analysis. File uploads still use full orientation detection below.
+  const best = chooseOrientation(bitmap, 720, [0]);
   const blur = analyzeBlur(best.gray, best.w, best.h);
   const pairs = getOuterFiducialPairs(best.markers);
   const cornerMatches = matchCameraCorners(pairs, best.w, best.h);
@@ -540,11 +541,13 @@ function qualityForBitmap(bitmap) {
   const ratio = xs.length >= 2 && ys.length >= 2
     ? (Math.max(...xs) - Math.min(...xs)) / Math.max(1, Math.max(...ys) - Math.min(...ys)) : 0;
   const enoughFiducials = pairs.length >= 5;
-  const ok = enoughFiducials && enoughCornersMatched && best.score > 5 && blur > 16 && ratio > 0.48 && ratio < 0.88;
+  const portraitFeed = bitmap.height > bitmap.width;
+  const ok = portraitFeed && enoughFiducials && enoughCornersMatched && best.score > 5 && blur > 16 && ratio > 0.48 && ratio < 0.88;
   return {
-    ok, markerCount, fiducialCount: pairs.length, sharpness: Math.round(blur), orientation: best.angle,
+    ok, markerCount, fiducialCount: pairs.length, sharpness: Math.round(blur), orientation: 0,
     cornerMatches, matchedCornerCount, allCornersMatched, enoughCornersMatched,
-    reason: pairs.length < 5 ? 'Chưa thấy đủ các ô vuông đen lớn/nhỏ để canh phiếu'
+    reason: !portraitFeed ? 'Camera đang trả khung ngang. Hãy giữ điện thoại dọc; app không tự xoay ảnh.'
+      : pairs.length < 5 ? 'Chưa thấy đủ các ô vuông đen lớn/nhỏ để canh phiếu'
       : !enoughCornersMatched ? `Canh ít nhất 3/4 góc · hiện khớp ${matchedCornerCount}/4`
       : blur <= 16 ? 'Đã khớp ít nhất 3 góc nhưng ảnh chưa đủ nét, giữ máy chắc hơn'
       : best.score <= 5 || ratio <= 0.48 || ratio >= 0.88 ? 'Phiếu chưa nằm đúng khung dọc, hãy căn chỉnh lại'
@@ -557,11 +560,14 @@ function addWarning(warnings, message) {
 }
 
 async function scanBitmap(bitmap, preferredOrientation = null) {
-  // Camera scans reuse the exact orientation accepted by the live quality gate.
-  // Batch/file scans auto-detect only between the two portrait candidates.
-  const cameraAngles = bitmap.width >= bitmap.height ? [90, 270] : [0, 180];
-  const angles = [0, 90, 180, 270].includes(Number(preferredOrientation))
-    ? [Number(preferredOrientation)] : cameraAngles;
+  // A camera capture explicitly passes 0 and is never rotated. Uploaded image
+  // batches without a preferred orientation retain automatic orientation
+  // detection so files from scanners/phones remain convenient to import.
+  const angles = preferredOrientation === 0
+    ? [0]
+    : Number.isInteger(preferredOrientation) && [90, 180, 270].includes(Number(preferredOrientation))
+      ? [Number(preferredOrientation)]
+      : [0, 90, 180, 270];
   const best = chooseOrientation(bitmap, 1400, angles);
   const warnings = [];
   const fiducials = getOuterFiducialPairs(best.markers);
