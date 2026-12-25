@@ -36,12 +36,6 @@ let keyTab = 'p1';
 let records = [];
 let currentEditId = null;
 let cameraStream = null;
-let cameraRotation = 0; // One normalized rotation shared by preview, quality gate and capture.
-let cameraBaseRotation = 0;
-let cameraManualFlip = false;
-let cameraPreviewFrame = 0;
-let cameraPreviewLastDraw = 0;
-let qualityCanvas = null;
 let qualityTimer = null;
 let qualityBusy = false;
 let stableSince = 0;
@@ -793,130 +787,40 @@ function updateQualityUI(result) {
   $('sharpnessQuality').textContent = result.sharpness ? `${result.sharpness} ${result.sharpness > 16 ? '· đạt' : '· mờ'}` : 'Chưa có';
   const matched = Number(result.matchedCornerCount ?? cornerMatches.filter(Boolean).length);
   $('alignQuality').textContent = result.ok ? `Đủ ${matched}/4 góc · sẵn sàng` : `Khớp ${matched}/4 góc`;
-  // The camera frame is normalized to portrait before it reaches this gate.
-  // The worker therefore sees orientation 0 and must not rotate it again.
-}
-
-function getCameraPortraitRotation(video) {
-  // Preserve the exact orientation and pixel order supplied by the camera.
-  // Never rotate 90/180/270 degrees in the live capture pipeline.
-  return 0;
-}
-
-function getRotatedDimensions(width, height, rotation) {
-  return (rotation === 90 || rotation === 270)
-    ? { width: height, height: width }
-    : { width, height };
-}
-
-function drawCameraFrame(canvas, video, rotation = cameraRotation, maxWidth = 0) {
-  const sourceW = video.videoWidth, sourceH = video.videoHeight;
-  if (!sourceW || !sourceH) return canvas;
-  const dims = getRotatedDimensions(sourceW, sourceH, rotation);
-  const scale = maxWidth > 0 ? Math.min(1, maxWidth / dims.width) : 1;
-  const targetW = Math.max(1, Math.round(dims.width * scale));
-  const targetH = Math.max(1, Math.round(dims.height * scale));
-  // Avoid resetting the canvas bitmap on every animation frame.
-  if (canvas.width !== targetW) canvas.width = targetW;
-  if (canvas.height !== targetH) canvas.height = targetH;
-  const ctx = canvas.getContext('2d', { alpha: false });
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.clearRect(0, 0, targetW, targetH);
-  if (rotation === 90) {
-    ctx.translate(targetW, 0);
-    ctx.rotate(Math.PI / 2);
-    ctx.drawImage(video, 0, 0, targetH, targetW);
-  } else if (rotation === 270) {
-    ctx.translate(0, targetH);
-    ctx.rotate(-Math.PI / 2);
-    ctx.drawImage(video, 0, 0, targetH, targetW);
-  } else if (rotation === 180) {
-    ctx.translate(targetW, targetH);
-    ctx.rotate(Math.PI);
-    ctx.drawImage(video, 0, 0, targetW, targetH);
-  } else {
-    ctx.drawImage(video, 0, 0, targetW, targetH);
-  }
-  return canvas;
-}
-
-function renderCameraPreview(timestamp = 0) {
-  if (!cameraStream) return;
-  const video = $('cameraVideo');
-  const preview = $('cameraPreviewCanvas');
-  // 30 fps is sufficient for document positioning and keeps mid-range phones cool.
-  if (timestamp - cameraPreviewLastDraw >= 33 && video?.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && preview) {
-    drawCameraFrame(preview, video, cameraRotation, 0);
-    cameraPreviewLastDraw = timestamp;
-  }
-  cameraPreviewFrame = requestAnimationFrame(renderCameraPreview);
-}
-
-async function createPortraitCameraBitmap(video, maxWidth = 720) {
-  qualityCanvas ||= document.createElement('canvas');
-  drawCameraFrame(qualityCanvas, video, cameraRotation, maxWidth);
-  return createImageBitmap(qualityCanvas);
-}
-
-function updateCameraRotationLabel() {
-  const angle = cameraRotation;
-  // Rotation control is intentionally absent; report native dimensions only.
-  const video = $('cameraVideo');
-  if (video?.videoWidth && video?.videoHeight) {
-    const dims = getRotatedDimensions(video.videoWidth, video.videoHeight, angle);
-    $('cameraSubline').textContent = `Nguồn camera ${video.videoWidth}×${video.videoHeight} · giữ nguyên 0°`;
-  }
+  // Camera input remains in the native orientation supplied by the device.
 }
 
 function layoutCameraGuide() {
   const stage = $('cameraStage'), video = $('cameraVideo'), guide = $('cameraGuide');
   if (!stage || !video || !guide || !video.videoWidth || !video.videoHeight) return;
+
+  // Native camera preview: no canvas preview, no CSS rotation, no forced
+  // portrait/landscape constraints. The browser's video frame is displayed
+  // with its original width, height and pixel order.
   const sw = stage.clientWidth, sh = stage.clientHeight;
-  const dims = getRotatedDimensions(video.videoWidth, video.videoHeight, cameraRotation);
-  const scale = Math.min(sw / dims.width, sh / dims.height);
-  const contentW = dims.width * scale, contentH = dims.height * scale;
+  const scale = Math.min(sw / video.videoWidth, sh / video.videoHeight);
+  const contentW = video.videoWidth * scale;
+  const contentH = video.videoHeight * scale;
+  const contentLeft = (sw - contentW) / 2;
+  const contentTop = (sh - contentH) / 2;
 
-  // The canvas must occupy the exact aspect-preserving "contain" rectangle.
-  // Previously it was stretched to the whole stage (100% x 100%) while the
-  // four-corner guide was calculated against the contained video rectangle.
-  // On Xiaomi portrait screens this shifted the visible fiducials away from
-  // the guide, so users could not align the sheet even though the image looked
-  // upright. Keep one uniform scale for preview pixels, guide and worker.
-  const preview = $('cameraPreviewCanvas');
-  if (preview) {
-    const previewLeft = (sw - contentW) / 2;
-    const previewTop = (sh - contentH) / 2;
-    preview.style.inset = 'auto';
-    preview.style.left = `${previewLeft}px`;
-    preview.style.top = `${previewTop}px`;
-    preview.style.right = 'auto';
-    preview.style.bottom = 'auto';
-    preview.style.width = `${contentW}px`;
-    preview.style.height = `${contentH}px`;
-    preview.style.maxWidth = 'none';
-    preview.style.maxHeight = 'none';
-    drawCameraFrame(preview, video, cameraRotation, 0);
-  }
-  video.classList.add('camera-source-hidden');
+  video.style.position = 'absolute';
+  video.style.inset = '0';
+  video.style.width = '100%';
+  video.style.height = '100%';
+  video.style.transform = 'none';
+  video.style.objectFit = 'contain';
+  video.style.objectPosition = 'center center';
 
-  const ratio = 1863 / 2705;
-  const guideW = Math.min(contentW * 0.90, contentH * 0.90 * ratio);
-  const guideH = guideW / ratio;
-  guide.classList.remove('landscape-feed');
+  const sheetRatio = 1863 / 2705;
+  const guideW = Math.min(contentW * 0.90, contentH * 0.90 * sheetRatio);
+  const guideH = guideW / sheetRatio;
   guide.style.width = `${guideW}px`;
   guide.style.height = `${guideH}px`;
-  guide.style.left = `${(sw - guideW) / 2}px`;
-  guide.style.top = `${(sh - guideH) / 2}px`;
-  updateCameraRotationLabel();
-}
+  guide.style.left = `${contentLeft + (contentW - guideW) / 2}px`;
+  guide.style.top = `${contentTop + (contentH - guideH) / 2}px`;
 
-function flipCameraPreviewDirection() {
-  // Rotation is intentionally disabled: camera pixels must remain untouched.
-  cameraRotation = 0;
-  cameraBaseRotation = 0;
-  cameraManualFlip = false;
-  layoutCameraGuide();
-  toast('Đang giữ nguyên chiều gốc của camera (0°).');
+  $('cameraSubline').textContent = `Nguồn camera nguyên bản ${video.videoWidth}×${video.videoHeight} · không xoay`;
 }
 
 async function startCamera() {
@@ -926,48 +830,31 @@ async function startCamera() {
   try {
     initWorker();
     const cameraVideo = $('cameraVideo');
-    const preferredConstraints = {
+    // Ask only for the rear-facing camera. Do not impose aspect ratio,
+    // resolution, orientation or software rotation on the device stream.
+    cameraStream = await navigator.mediaDevices.getUserMedia({
       audio: false,
-      // Ask for the rear camera only. Do not request portrait cropping or
-      // impose an aspect ratio: keep the native stream dimensions/orientation.
       video: { facingMode: { ideal: 'environment' }, frameRate: { ideal: 30, max: 30 } }
-    };
-    try {
-      cameraStream = await navigator.mediaDevices.getUserMedia(preferredConstraints);
-    } catch (firstError) {
-      console.warn('Portrait camera constraints fallback:', firstError);
-      try {
-        cameraStream = await navigator.mediaDevices.getUserMedia({
-          audio: false,
-          video: { facingMode: { ideal: 'environment' } }
-        });
-      } catch (secondError) {
-        console.warn('Camera constraints fallback:', secondError);
-        cameraStream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' } } });
-      }
-    }
+    });
     cameraVideo.srcObject = cameraStream;
+    cameraVideo.playsInline = true;
     await cameraVideo.play();
     if (!cameraVideo.videoWidth || !cameraVideo.videoHeight) {
       await new Promise(resolve => cameraVideo.addEventListener('loadedmetadata', resolve, { once: true }));
     }
-    cameraVideo.classList.add('camera-source-hidden');
-    cameraBaseRotation = getCameraPortraitRotation(cameraVideo);
-    cameraManualFlip = false;
-    cameraRotation = cameraBaseRotation;
     document.body.classList.add('camera-live');
     layoutCameraGuide();
-    $('startCameraBtn').disabled = true; $('stopCameraBtn').disabled = false; $('captureBtn').disabled = true;
-      cancelAnimationFrame(cameraPreviewFrame);
-    cameraPreviewLastDraw = 0;
-    renderCameraPreview();
-    layoutCameraGuide();
+    $('startCameraBtn').disabled = true;
+    $('stopCameraBtn').disabled = false;
+    $('captureBtn').disabled = true;
     try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); await audioCtx.resume(); } catch (_) {}
     autoLocked = false; stableSince = 0; badQualityFrames = 0;
-    clearTimeout(qualityTimer); pollCameraQuality();
-    toast('Camera đã mở. Đặt trọn phiếu vào khung căn chỉnh.');
+    clearTimeout(qualityTimer);
+    pollCameraQuality();
+    toast('Camera đã mở. Hình ảnh giữ nguyên theo nguồn thiết bị.');
   } catch (err) {
-    console.error(err); toast('Không mở được camera. Hãy cấp quyền camera hoặc dùng HTTPS.');
+    console.error(err);
+    toast('Không mở được camera. Hãy cấp quyền camera hoặc dùng HTTPS.');
   }
 }
 
@@ -976,7 +863,7 @@ async function pollCameraQuality() {
   if (qualityBusy || scanBusy) { qualityTimer = setTimeout(pollCameraQuality, 650); return; }
   qualityBusy = true;
   try {
-    const bitmap = await createPortraitCameraBitmap($('cameraVideo'), 720);
+    const bitmap = await createImageBitmap($('cameraVideo'));
     const result = await askWorker('quality', bitmap);
     updateQualityUI(result);
     if (result.ok) {
@@ -1004,22 +891,17 @@ function stopCamera() {
   clearTimeout(qualityTimer);
   if (cameraStream) cameraStream.getTracks().forEach(t => t.stop());
   cameraStream = null;
-  cameraRotation = 0;
-  cameraBaseRotation = 0;
-  cameraManualFlip = false;
-  cancelAnimationFrame(cameraPreviewFrame);
-  cameraPreviewFrame = 0;
-  cameraPreviewLastDraw = 0;
-  qualityCanvas = null;
   document.body.classList.remove('camera-live');
   const video = $('cameraVideo');
+  video.pause();
   video.srcObject = null;
-  video.classList.remove('camera-source-hidden');
-  const preview = $('cameraPreviewCanvas');
-  if (preview) { preview.width = 1; preview.height = 1; }
-  $('startCameraBtn').disabled = false; $('stopCameraBtn').disabled = true; $('captureBtn').disabled = true;
+  video.removeAttribute('style');
+  $('startCameraBtn').disabled = false;
+  $('stopCameraBtn').disabled = true;
+  $('captureBtn').disabled = true;
   $('cameraSubline').textContent = 'Chưa kết nối camera';
-  $('qualityStatus').classList.remove('good'); $('qualityStatus').innerHTML = '<span class="status-dot"></span><span>Camera đã đóng</span>';
+  $('qualityStatus').classList.remove('good');
+  $('qualityStatus').innerHTML = '<span class="status-dot"></span><span>Camera đã đóng</span>';
   document.querySelectorAll('.guide-corner').forEach(node => node.classList.remove('matched'));
 }
 
@@ -1027,15 +909,18 @@ async function captureAndScan(fromAuto = false) {
   if (!cameraStream || scanBusy) return;
   const video = $('cameraVideo');
   const canvas = $('cameraCanvas');
-  // Save the exact native camera frame without any 90/180/270-degree rotation.
-  drawCameraFrame(canvas, video, 0, 0);
+  // Copy the native video pixels 1:1. No rotate, flip, crop or portrait canvas.
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+  const ctx = canvas.getContext('2d', { alpha: false });
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
   const bitmap = await createImageBitmap(canvas);
   const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.94));
   if (!blob) { bitmap.close?.(); toast('Không tạo được ảnh từ camera.'); return; }
   $('captureBtn').disabled = true;
   if (fromAuto) $('qualityStatus').innerHTML = '<span class="status-dot"></span><span>Đã nhận phiếu · đang chấm…</span>';
   await processPhoto(bitmap, blob, `camera_${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`, { orientation: 0 });
-  // Avoid rescanning the same sheet while it remains in view.
   autoLocked = true;
   stableSince = 0;
 }
@@ -1396,17 +1281,9 @@ async function initialize() {
   wireEvents();
   recalculateAll();
   await restoreLastScan();
-  $('cameraVideo').addEventListener('loadedmetadata', () => {
-    cameraBaseRotation = getCameraPortraitRotation($('cameraVideo'));
-    cameraManualFlip = false; cameraRotation = cameraBaseRotation; layoutCameraGuide();
-  });
-  $('cameraVideo').addEventListener('resize', () => {
-    cameraBaseRotation = getCameraPortraitRotation($('cameraVideo'));
-    cameraManualFlip = false; cameraRotation = cameraBaseRotation; layoutCameraGuide();
-  });
+  $('cameraVideo').addEventListener('loadedmetadata', layoutCameraGuide);
+  $('cameraVideo').addEventListener('resize', layoutCameraGuide);
   window.addEventListener('resize', layoutCameraGuide);
-  window.addEventListener('orientationchange', () => setTimeout(layoutCameraGuide, 150));
-  screen.orientation?.addEventListener?.('change', () => setTimeout(layoutCameraGuide, 150));
   if (!window.isSecureContext && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
     $('cameraSubline').textContent = 'Cần HTTPS để sử dụng camera trên điện thoại';
   }
