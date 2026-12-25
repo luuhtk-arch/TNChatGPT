@@ -1,16 +1,33 @@
-# TVL-OMR – Phiên bản V1.4
+# TVL-OMR – Phiên bản V1.5
+
+## Thay đổi V1.5
+- Bỏ cảnh báo **sai SBD** và **trùng SBD**. Việc đọc/đối chiếu SBD vẫn được giữ trong dữ liệu và có thể chỉnh sửa thủ công, nhưng không làm phát sinh trạng thái cần rà soát.
+- Trạng thái cần rà soát chỉ còn hai nguyên nhân: **sai mã đề** và **trùng phiếu**.
+- Bổ sung cột **Xem ảnh** ngay bên cạnh cột Trạng thái trong bảng kết quả. Nhấn nút ở dòng nào sẽ mở ảnh overlay đã chấm của đúng phiếu đó; nếu overlay không còn, ứng dụng ghi rõ khi phải hiển thị ảnh đã căn chỉnh hoặc ảnh gốc.
+- Hộp xem ảnh có thể đóng bằng nút ×, chạm vùng nền bên ngoài hoặc phím Escape.
+- Không thay đổi thuật toán nhận dạng, tính điểm, camera, Phần III, dữ liệu phiên làm việc hoặc cấu hình phòng/lớp.
+
+## Kiểm thử V1.5
+- Kiểm tra cú pháp JavaScript của `app.js` và `scanner.worker.js`.
+- Kiểm tra bảng kết quả có đủ 14 cột, trong đó **Xem ảnh** đứng ngay sau **Trạng thái**.
+- Kiểm tra sự kiện xem ảnh không kích hoạt nhầm thao tác sửa bài của dòng.
+- Kiểm tra modal ảnh lấy `overlay` theo `record.id`, thu hồi URL tạm khi đóng và có phương án dự phòng khi thiếu overlay.
+- Kiểm tra trạng thái rà soát không còn phụ thuộc SBD; chỉ còn sai mã đề và trùng phiếu.
+- Chưa kiểm thử trực tiếp trên camera điện thoại và chưa thay thế đối soát bằng phiếu thực tế.
+
+---
+
+# TVL-OMR – Lịch sử phiên bản V1.4 (đã được V1.5 điều chỉnh)
 
 ## Thay đổi trong V1.4
 
 ### 1. Đổi tên ứng dụng
-- Tên ứng dụng hiển thị là **TVL-OMR**; nhãn phiên bản hiện tại là **V1.4**.
+- Tên ứng dụng hiển thị là **TVL-OMR**; phiên bản V1.4 là bản trước V1.5.
 
 ### 2. Quy tắc trạng thái cảnh báo
-Trạng thái **Cần rà soát** chỉ được bật trong bốn trường hợp:
+Ở V1.4, trạng thái **Cần rà soát** từng được bật trong bốn trường hợp (đã rút xuống còn hai trường hợp trong V1.5):
 - **Sai mã đề:** mã đề không đọc đủ 4 chữ số hoặc không có đáp án tương ứng trong phiên.
-- **Sai SBD:** SBD không đủ đúng 8 chữ số, không đọc được hoặc không nằm trong danh sách SBD đã nạp.
 - **Trùng phiếu:** ảnh gốc có dấu vân tay SHA-256 trùng hoặc cùng SBD + mã đề + nội dung đáp án đã nhận diện trùng với phiếu đã lưu.
-- **Trùng SBD:** một SBD hợp lệ xuất hiện trên nhiều phiếu trong cùng phiên làm việc.
 
 Điểm thấp, chất lượng ảnh, câu chưa nhận dạng, vết tẩy hoặc thiếu đáp án chuẩn có thể vẫn xuất hiện trong phần ghi chú nhưng **không tự chuyển trạng thái thành Cần rà soát**.
 
@@ -36,7 +53,7 @@ Ghi chú về trùng phiếu: phát hiện bằng ảnh gốc giống hệt nhau
 ## Kiểm tra V1.4
 - Kiểm tra cú pháp JavaScript cho app và worker.
 - Kiểm tra logic 4 điều kiện trạng thái và xác nhận điểm thấp không tự tạo trạng thái rà soát.
-- Kiểm tra dấu vân tay ảnh trùng và trùng SBD theo phiên.
+- Kiểm tra dấu vân tay ảnh trùng; cảnh báo trùng SBD ở V1.4 đã được bỏ trong V1.5.
 - Kiểm tra dữ liệu phân nhóm chỉ có phòng hoặc lớp cho phiếu mới; dữ liệu cũ được giữ nguyên.
 - Kiểm tra các ID HTML, CSS, gói ZIP và khởi tạo giao diện.
 - Chưa kiểm thử thực tế trên nhiều thiết bị/camera và chưa thay thế đối soát phiếu thật trước khi chốt điểm.

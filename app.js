@@ -51,6 +51,7 @@ const workerPending = new Map();
 let dbPromise = null;
 let audioCtx = null;
 let toastTimer = null;
+let resultImageObjectUrl = null;
 
 function makeSessionId() {
   return `SES-${Date.now()}-${Math.floor(Math.random() * 9000 + 1000)}`;
@@ -644,8 +645,8 @@ function renderRosterSummary() {
   const el = $('rosterSummary');
   if (!el) return;
   el.textContent = rosterSbd.length
-    ? `Đã nạp ${rosterSbd.length} SBD · sẽ cảnh báo SBD không có trong danh sách`
-    : 'Chưa nạp danh sách · chỉ kiểm tra SBD thiếu/trùng';
+    ? `Đã nạp ${rosterSbd.length} SBD để hỗ trợ đối chiếu thủ công`
+    : 'Chưa nạp danh sách SBD';
 }
 
 async function importRosterExcel(file) {
@@ -763,36 +764,27 @@ function buildSheetSignature(record) {
   return JSON.stringify([record.subject || cfg.subject, sbd, code, p1, p2, p3]);
 }
 
-function applyIdentityReviewStatus(record, warnings, sessionRoster, codeProblem) {
-  const sbd = String(record.sbd || '').trim();
-  const validSbd = /^[0-9]{8}$/.test(sbd);
-  const wrongSbd = !validSbd || (sessionRoster.length > 0 && !sessionRoster.includes(sbd));
-  const duplicateSbd = validSbd && records.some(r => r.id !== record.id && r.sessionId === record.sessionId && String(r.sbd || '') === sbd);
+function applyIdentityReviewStatus(record, warnings, _sessionRoster, codeProblem) {
+  // V1.5: only a wrong/missing exam code or a duplicate answer sheet triggers review.
+  // SBD read errors and duplicate SBD are intentionally not warnings/status flags.
   const duplicateSheet = (!!record.originalHash && records.some(r => r.id !== record.id && r.originalHash && r.originalHash === record.originalHash))
     || (!!record.sheetSignature && records.some(r => r.id !== record.id && r.sessionId === record.sessionId && r.sheetSignature && r.sheetSignature === record.sheetSignature));
 
-  if (!validSbd) addWarningUnique(warnings, 'Số báo danh sai định dạng hoặc chưa đọc đủ 8 chữ số.');
-  else if (sessionRoster.length && !sessionRoster.includes(sbd)) addWarningUnique(warnings, 'Số báo danh không có trong danh sách thí sinh của phiên.');
   if (duplicateSheet) addWarningUnique(warnings, 'Trùng phiếu: ảnh gốc hoặc nội dung trả lời trùng với một phiếu đã chấm.');
-  if (duplicateSbd) addWarningUnique(warnings, 'Trùng số báo danh với một phiếu khác trong phiên.');
 
   const reasons = [];
   if (codeProblem) reasons.push('wrong-code');
-  if (wrongSbd) reasons.push('wrong-sbd');
   if (duplicateSheet) reasons.push('duplicate-sheet');
-  if (duplicateSbd) reasons.push('duplicate-sbd');
   record.reviewReasons = reasons;
   record.needsReview = reasons.length > 0;
   record.reviewReason = reasons[0] || '';
-  return { wrongSbd, duplicateSheet, duplicateSbd };
+  return { duplicateSheet };
 }
 
 function reviewStatusLabel(record) {
   const labels = {
     'wrong-code': 'Sai mã đề',
-    'wrong-sbd': 'Sai SBD',
-    'duplicate-sheet': 'Trùng phiếu',
-    'duplicate-sbd': 'Trùng SBD'
+    'duplicate-sheet': 'Trùng phiếu'
   };
   const reasons = Array.isArray(record.reviewReasons) && record.reviewReasons.length
     ? record.reviewReasons : (record.reviewReason ? [record.reviewReason] : []);
@@ -822,7 +814,7 @@ function scoreRecord(record, addRuntimeWarnings = true) {
   const keys = session?.answerKeys || answerKeys;
   const sessionRoster = session?.rosterSbd || [];
   const subject = record.subject || session?.subject || cfg.subject;
-  const warnings = [...(record.baseWarnings || [])];
+  const warnings = [...(record.baseWarnings || [])].filter(w => !/(?:Số báo danh sai định dạng|Số báo danh không có trong danh sách|Trùng số báo danh)/i.test(String(w)));
   const rawCode = String(record.examCode ?? '').trim();
   // Missing, malformed or unconfigured exam codes are the only code-related
   // condition that triggers the review status.
@@ -951,7 +943,7 @@ function scoreRecord(record, addRuntimeWarnings = true) {
   record.maxScore = round2(cfg.p1 * p1Point + p2ScoredQuestions.size * p2Point + cfg.p3 * p3Point);
   record.score = round2(p1Score + p2Score + p3Score);
 
-  // Review status is identity-only: wrong exam code, wrong SBD, duplicate sheet or duplicate SBD.
+  // V1.5 review status: wrong exam code or duplicate answer sheet only.
   applyIdentityReviewStatus(record, warnings, sessionRoster, codeProblem);
   record.warnings = warnings;
   return record;
@@ -1327,9 +1319,15 @@ function updateResultsUI() {
     const rcfg = getRecordConfig(r);
     const subject = r.subject || getRecordSession(r)?.subject || rcfg.subject;
     const p2Direction = subject === 'Tin học' && r.p2Direction ? `<small class="p2-direction">${escapeHtml(r.p2Direction)}</small>` : '';
-    return `<tr data-record="${escapeHtml(r.id)}"><td>${index + 1}</td><td>${escapeHtml(sessionName(r.sessionId))}</td><td>${escapeHtml(subject)}</td><td><b>${escapeHtml(r.sbd || '—')}</b></td><td>${escapeHtml(r.examCode || '—')}</td><td>${escapeHtml(r.room || '—')}</td><td>${escapeHtml(r.className || '—')}</td><td>${r.p1Correct ?? '—'}/${r.p1Available ?? '—'}</td><td>${r.p2Score == null ? '—' : r.p2Score.toFixed(2)}${p2Direction}</td><td>${r.p3Correct ?? '—'}/${rcfg.p3}${rcfg.p3 ? `<small class="p3-count-note">Đáp án chuẩn ${r.p3Available ?? 0}/${rcfg.p3}</small>` : ''}</td><td>${r.score == null ? '—' : `<span class="score-chip">${r.score.toFixed(2)}</span>`}</td><td><span class="status-chip ${state}">${label}</span></td><td><span aria-hidden="true">›</span></td></tr>`;
-  }).join('') : '<tr><td colspan="13" class="table-empty">Chưa có dữ liệu phù hợp.</td></tr>';
-  $('resultsBody').querySelectorAll('[data-record]').forEach(tr => tr.addEventListener('click', () => openEdit(tr.dataset.record)));
+    return `<tr data-record="${escapeHtml(r.id)}"><td>${index + 1}</td><td>${escapeHtml(sessionName(r.sessionId))}</td><td>${escapeHtml(subject)}</td><td><b>${escapeHtml(r.sbd || '—')}</b></td><td>${escapeHtml(r.examCode || '—')}</td><td>${escapeHtml(r.room || '—')}</td><td>${escapeHtml(r.className || '—')}</td><td>${r.p1Correct ?? '—'}/${r.p1Available ?? '—'}</td><td>${r.p2Score == null ? '—' : r.p2Score.toFixed(2)}${p2Direction}</td><td>${r.p3Correct ?? '—'}/${rcfg.p3}${rcfg.p3 ? `<small class="p3-count-note">Đáp án chuẩn ${r.p3Available ?? 0}/${rcfg.p3}</small>` : ''}</td><td>${r.score == null ? '—' : `<span class="score-chip">${r.score.toFixed(2)}</span>`}</td><td><span class="status-chip ${state}">${label}</span></td><td><button class="view-image-btn" type="button" data-view-image="${escapeHtml(r.id)}" aria-label="Xem ảnh đã chấm phiếu ${escapeHtml(r.sbd || '')}">▧ Xem ảnh</button></td><td><span aria-hidden="true">›</span></td></tr>`;
+  }).join('') : '<tr><td colspan="14" class="table-empty">Chưa có dữ liệu phù hợp.</td></tr>';
+  $('resultsBody').querySelectorAll('[data-record]').forEach(tr => tr.addEventListener('click', (event) => {
+    if (event.target.closest('[data-view-image]')) return;
+    openEdit(tr.dataset.record);
+  }));
+  $('resultsBody').querySelectorAll('[data-view-image]').forEach(button => button.addEventListener('click', event => {
+    event.preventDefault(); event.stopPropagation(); viewScannedImage(button.dataset.viewImage);
+  }));
   const scored = scoped.filter(r => Number.isFinite(r.score));
   const avg = scored.length ? scored.reduce((sum, r) => sum + r.score, 0) / scored.length : null;
   $('sumTotal').textContent = scoped.length;
@@ -1345,6 +1343,40 @@ function recalculateAll() {
   persistActiveSession();
   records = records.map(r => scoreRecord(r, false));
   saveState(); updateResultsUI();
+}
+
+async function viewScannedImage(recordId) {
+  const record = records.find(r => r.id === recordId);
+  if (!record) { toast('Không tìm thấy phiếu được chọn.'); return; }
+  try {
+    const item = await getImage(recordId);
+    const blob = item?.overlay || item?.warped || item?.original;
+    if (!blob) { toast('Phiếu này không còn ảnh lưu trong bộ nhớ.'); return; }
+    const view = $('resultImageModal');
+    const img = $('resultImagePreview');
+    const title = $('resultImageTitle');
+    const note = $('resultImageNote');
+    if (resultImageObjectUrl) URL.revokeObjectURL(resultImageObjectUrl);
+    resultImageObjectUrl = URL.createObjectURL(blob);
+    img.src = resultImageObjectUrl;
+    title.textContent = `Ảnh đã chấm · SBD ${record.sbd || 'chưa rõ'} · Mã đề ${record.examCode || 'chưa rõ'}`;
+    note.textContent = item?.overlay ? `Điểm: ${record.score == null ? 'chưa tính' : `${record.score.toFixed(2)}/${Number(record.maxScore ?? 10).toFixed(2)}`} · Ảnh có lớp đánh dấu nhận dạng.`
+      : item?.warped ? 'Không có ảnh overlay; đang hiển thị ảnh đã căn chỉnh.' : 'Không có ảnh overlay; đang hiển thị ảnh gốc.';
+    view.classList.add('show');
+    view.setAttribute('aria-hidden', 'false');
+  } catch (error) {
+    console.error(error);
+    toast('Không mở được ảnh của phiếu này.');
+  }
+}
+
+function closeResultImage() {
+  const view = $('resultImageModal');
+  if (!view) return;
+  view.classList.remove('show');
+  view.setAttribute('aria-hidden', 'true');
+  $('resultImagePreview').removeAttribute('src');
+  if (resultImageObjectUrl) { URL.revokeObjectURL(resultImageObjectUrl); resultImageObjectUrl = null; }
 }
 
 function openEdit(id) {
@@ -1576,6 +1608,9 @@ function wireEvents() {
   $('resultScopeMode').addEventListener('change', () => { $('resultScopeValue').value = '__all__'; updateResultsUI(); });
   $('resultScopeValue').addEventListener('change', updateResultsUI);
   $('closeEditBtn').addEventListener('click', closeEdit);
+  $('closeResultImageBtn').addEventListener('click', closeResultImage);
+  $('resultImageModal').addEventListener('click', e => { if (e.target === $('resultImageModal')) closeResultImage(); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeResultImage(); closeEdit(); } });
   $('cancelEditBtn').addEventListener('click', closeEdit);
   $('saveEditBtn').addEventListener('click', saveEditedRecord);
   $('editModal').addEventListener('click', e => { if (e.target === $('editModal')) closeEdit(); });
