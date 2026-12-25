@@ -878,13 +878,25 @@ function layoutCameraGuide() {
   const scale = Math.min(sw / dims.width, sh / dims.height);
   const contentW = dims.width * scale, contentH = dims.height * scale;
 
-  // The visible preview is a canvas containing rotated pixels. Do not rely on
-  // CSS transform of <video>: some Android/Xiaomi WebViews keep the video image
-  // landscape even when its element's box is portrait.
+  // The canvas must occupy the exact aspect-preserving "contain" rectangle.
+  // Previously it was stretched to the whole stage (100% x 100%) while the
+  // four-corner guide was calculated against the contained video rectangle.
+  // On Xiaomi portrait screens this shifted the visible fiducials away from
+  // the guide, so users could not align the sheet even though the image looked
+  // upright. Keep one uniform scale for preview pixels, guide and worker.
   const preview = $('cameraPreviewCanvas');
   if (preview) {
-    preview.style.width = '100%';
-    preview.style.height = '100%';
+    const previewLeft = (sw - contentW) / 2;
+    const previewTop = (sh - contentH) / 2;
+    preview.style.inset = 'auto';
+    preview.style.left = `${previewLeft}px`;
+    preview.style.top = `${previewTop}px`;
+    preview.style.right = 'auto';
+    preview.style.bottom = 'auto';
+    preview.style.width = `${contentW}px`;
+    preview.style.height = `${contentH}px`;
+    preview.style.maxWidth = 'none';
+    preview.style.maxHeight = 'none';
     drawCameraFrame(preview, video, cameraRotation, 0);
   }
   video.classList.add('camera-source-hidden');
