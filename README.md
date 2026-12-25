@@ -1,3 +1,21 @@
+# TVL-OMR – Phiên bản V1.6
+
+## Thay đổi V1.6
+- Thiết kế lại bảng kết quả chỉ còn đúng **4 cột: SBD, Điểm, Trạng thái, Ảnh** trên cả máy tính và điện thoại.
+- Bỏ các cột phiên, môn, mã đề, phòng/lớp và điểm từng phần khỏi bảng hiển thị để tránh tràn ngang; thông tin chi tiết vẫn được lưu trong bản ghi và tiếp tục có trong file Excel xuất ra.
+- Cột **Ảnh** mở ảnh overlay đã chấm của đúng phiếu; nhấn vào phần còn lại của dòng vẫn mở cửa sổ hiệu chỉnh bài chấm.
+- Căn chiều rộng 4 cột theo tỷ lệ 28% / 17% / 35% / 20%, giảm padding và tối ưu cỡ chữ cho điện thoại, không yêu cầu cuộn ngang.
+- Giữ nguyên nhận dạng OMR, thuật toán tính điểm, cảnh báo, camera, quản lý phiên, lọc và xuất dữ liệu của V1.5.
+
+## Kiểm tra V1.6
+- Kiểm tra cú pháp `app.js` và `scanner.worker.js`.
+- Kiểm tra bảng kết quả có đúng 4 tiêu đề và mỗi dòng có đúng 4 ô dữ liệu.
+- Kiểm tra trạng thái `Đã chấm`, `Chưa tính`, `Sai mã đề` và `Trùng phiếu` vẫn được hiển thị đúng.
+- Kiểm tra nút Ảnh vẫn lấy overlay theo ID phiếu, không kích hoạt nhầm thao tác sửa bài.
+- Kiểm tra CSS 4 cột không tràn ngang ở kích thước màn hình nhỏ; chưa kiểm thử trực tiếp trên thiết bị vật lý.
+
+---
+
 # TVL-OMR – Phiên bản V1.5
 
 ## Thay đổi V1.5

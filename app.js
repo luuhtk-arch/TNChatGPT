@@ -1313,14 +1313,19 @@ function updateResultsUI() {
     || normalizeText(r.className).includes(search)
     || normalizeText(r.subject || '').includes(search)
     || normalizeText(sessionName(r.sessionId)).includes(search));
-  $('resultsBody').innerHTML = filtered.length ? filtered.map((r, index) => {
+  $('resultsBody').innerHTML = filtered.length ? filtered.map((r) => {
     const state = r.needsReview ? 'bad' : r.score == null ? 'pending' : 'ok';
     const label = reviewStatusLabel(r);
-    const rcfg = getRecordConfig(r);
-    const subject = r.subject || getRecordSession(r)?.subject || rcfg.subject;
-    const p2Direction = subject === 'Tin học' && r.p2Direction ? `<small class="p2-direction">${escapeHtml(r.p2Direction)}</small>` : '';
-    return `<tr data-record="${escapeHtml(r.id)}"><td>${index + 1}</td><td>${escapeHtml(sessionName(r.sessionId))}</td><td>${escapeHtml(subject)}</td><td><b>${escapeHtml(r.sbd || '—')}</b></td><td>${escapeHtml(r.examCode || '—')}</td><td>${escapeHtml(r.room || '—')}</td><td>${escapeHtml(r.className || '—')}</td><td>${r.p1Correct ?? '—'}/${r.p1Available ?? '—'}</td><td>${r.p2Score == null ? '—' : r.p2Score.toFixed(2)}${p2Direction}</td><td>${r.p3Correct ?? '—'}/${rcfg.p3}${rcfg.p3 ? `<small class="p3-count-note">Đáp án chuẩn ${r.p3Available ?? 0}/${rcfg.p3}</small>` : ''}</td><td>${r.score == null ? '—' : `<span class="score-chip">${r.score.toFixed(2)}</span>`}</td><td><span class="status-chip ${state}">${label}</span></td><td><button class="view-image-btn" type="button" data-view-image="${escapeHtml(r.id)}" aria-label="Xem ảnh đã chấm phiếu ${escapeHtml(r.sbd || '')}">▧ Xem ảnh</button></td><td><span aria-hidden="true">›</span></td></tr>`;
-  }).join('') : '<tr><td colspan="14" class="table-empty">Chưa có dữ liệu phù hợp.</td></tr>';
+    const scoreText = Number.isFinite(Number(r.score)) && r.score != null
+      ? Number(r.score).toFixed(2)
+      : '—';
+    return `<tr data-record="${escapeHtml(r.id)}" aria-label="Mở chỉnh sửa phiếu SBD ${escapeHtml(r.sbd || 'chưa rõ')}">
+      <td class="result-sbd"><b>${escapeHtml(r.sbd || '—')}</b></td>
+      <td class="result-score">${scoreText === '—' ? '—' : `<span class="score-chip">${scoreText}</span>`}</td>
+      <td class="result-status"><span class="status-chip ${state}">${escapeHtml(label)}</span></td>
+      <td class="result-image"><button class="view-image-btn" type="button" data-view-image="${escapeHtml(r.id)}" aria-label="Xem ảnh đã chấm phiếu ${escapeHtml(r.sbd || '')}">▧ Xem</button></td>
+    </tr>`;
+  }).join('') : '<tr><td colspan="4" class="table-empty">Chưa có dữ liệu phù hợp.</td></tr>';
   $('resultsBody').querySelectorAll('[data-record]').forEach(tr => tr.addEventListener('click', (event) => {
     if (event.target.closest('[data-view-image]')) return;
     openEdit(tr.dataset.record);
