@@ -41,13 +41,13 @@ Cần mở app qua HTTPS hoặc localhost và cấp quyền camera cho Chrome. A
 Số câu trên là số câu dùng để chấm, không phải tổng số ô in trên phiếu. Các câu/ô nằm ngoài cấu trúc của môn đang chọn được gắn trạng thái `UNUSED`: không tính điểm, không đưa vào cảnh báo bỏ trống và không vẽ vòng tròn đỏ trên ảnh overlay. Khi đổi môn, hãy kiểm tra lại môn và nạp đáp án đúng trước khi quét.
 
 ## Quy tắc đọc Phần III – trả lời ngắn
-- Mỗi câu dùng 1 đến 4 cột chữ số; học sinh tô liên tiếp từ cột trái sang phải.
+- Mỗi câu dùng tối đa 4 cột lựa chọn; mỗi cột chọn một trong các số 0–9 hoặc dấu đặc biệt được in cùng cột, tô liên tiếp từ trái sang phải.
 - Các cột trống ở bên phải chữ số cuối cùng được hiểu là không sử dụng, không bị tô đỏ.
 - Nếu bỏ trống một cột ở giữa rồi lại tô cột bên phải, phiếu được đưa vào rà soát vì sai quy tắc tô liên tiếp.
-- Ô dấu âm và hai vị trí dấu phẩy là các lựa chọn riêng trên phiếu. Dấu phẩy chỉ được đặt sau chữ số thứ nhất hoặc thứ hai theo vị trí in trên phiếu.
-- Bộ nhận dạng trả về chữ số ở từng cột theo hàng 0–9, sau đó ghép trái sang phải, thêm dấu âm/dấu phẩy và chuyển kết quả dạng chuỗi sang bộ chấm.
+- Bốn cột Phần III là bốn nhóm lựa chọn thống nhất. Cột 1 gồm dấu trừ hoặc số 0–9; cột 2 gồm dấu phẩy sau chữ số thứ nhất hoặc số 0–9; cột 3 gồm dấu phẩy sau chữ số thứ hai hoặc số 0–9; cột 4 gồm số 0–9. Mỗi cột chỉ được chọn một ô.
+- Bộ nhận dạng so sánh dấu đặc biệt và các số 0–9 trong cùng cột, sau đó ghép đúng ký tự đã chọn theo thứ tự trái sang phải. Khi dấu phẩy/dấu trừ được chọn, các ô số 0–9 còn lại trong chính cột đó là lựa chọn không dùng và không bị đánh dấu đỏ.
 - Dấu tô rõ được tự nhận dạng; dấu tô nhẹ nhưng có một lựa chọn nổi trội được giữ lại với cảnh báo để giáo viên rà soát. Trường hợp hai số gần ngang nhau hoặc chưa đủ tin cậy sẽ không tự kết luận; app hiển thị chữ số dự đoán màu cam trong overlay và trong cửa sổ sửa bài/Excel.
-- Excel chi tiết lưu riêng bốn cột số, dấu âm, vị trí dấu phẩy, đáp án đã đọc, dự đoán và kết quả đối chiếu.
+- Excel chi tiết lưu bốn cột lựa chọn (mỗi cột có thể là số, dấu trừ hoặc dấu phẩy), đáp án đã đọc, dự đoán và kết quả đối chiếu.
 
 ## Ghi chú kiểm thử phiên bản này
 Đã chạy kiểm thử tự động cho các dạng Phần III: 1 chữ số, 2 chữ số, 3 chữ số, 4 chữ số, số âm, số thập phân, dấu phẩy sau chữ số 1 hoặc 2, cột phải để trống, cột giữa bị bỏ trống, ô nghi ngờ và tô hai lựa chọn. Đã kiểm tra tích hợp từ chuỗi đáp án đã đọc đến hàm tính điểm; bộ dữ liệu thử có 6 đáp án đúng cho 6 câu Phần III và đạt 3,0/3,0 điểm theo cấu hình Toán.
@@ -57,14 +57,24 @@ Các thử nghiệm dùng ảnh mẫu số hóa và dữ liệu mô phỏng, ch�
 Nếu xuất hiện dấu nghi ngờ ở một cột bên phải (không phải ô trống sạch), ứng dụng sẽ hiển thị một chữ số dự đoán màu cam nhưng không tự ghép/chấm số đó; giáo viên cần xác nhận trong cửa sổ sửa bài. Cách này tránh việc coi một vết tẩy chưa rõ là một chữ số hợp lệ.
 
 ## Sửa nhận dạng dấu phẩy và dấu âm ở Phần III
-- Giữ nguyên tọa độ theo phiếu gốc: ô dấu âm nằm trên cột số thứ nhất; hai ô dấu phẩy tương ứng dấu phẩy sau chữ số thứ nhất hoặc sau chữ số thứ hai.
-- Hạ ngưỡng nhận diện riêng cho hai loại ô điều khiển này để nét tô chì/tô nhẹ không bị xem thành ô trống.
-- Nếu một vị trí dấu phẩy có nét tô nổi trội nhưng chưa thật đậm, ứng dụng vẫn ghép dấu phẩy vào đáp án và gắn trạng thái `RESIDUE` để giáo viên rà soát, thay vì loại dấu phẩy khỏi số.
-- Dấu âm tô nhẹ cũng được giữ trong chuỗi đáp án với trạng thái rà soát.
-- Nếu cả hai vị trí dấu phẩy đều có mực rõ, ứng dụng không tự chọn một vị trí mà đưa câu vào hàng chờ xác nhận.
-- Ví dụ: tô số `7` ở cột số 1, tô vị trí dấu phẩy sau chữ số thứ nhất, và tô số `5` ở cột số 2 sẽ được ghép thành `7,5`. Nếu tô dấu âm cùng các ô trên thì kết quả là `-7,5`.
+- Các ô dấu trừ/dấu phẩy được đọc cùng một nhóm với 0–9 theo đúng cột đứng của chúng trên phiếu. Không còn chấm/đánh dấu các ô số khác cùng cột như câu bỏ sót.
+- Các lựa chọn dấu tô nhẹ vẫn được giữ khi có bằng chứng tương đối đủ và sẽ gắn trạng thái `RESIDUE` để giáo viên rà soát.
+- Ví dụ: cột 1 tô `7`, cột 2 tô `,`, cột 3 tô `5` được ghép thành `7,5`. Nếu cột 1 tô `-`, cột 2 tô `7`, cột 3 tô `,`, cột 4 tô `5`, kết quả là `-7,5`.
 
 ### Kiểm thử riêng dấu phẩy/dấu âm
-Đã chạy kiểm thử worker với dữ liệu mô phỏng theo đúng tọa độ phiếu: `7,5` (dấu phẩy sau chữ số 1), `75,2` (sau chữ số 2), `-7,5`, số nguyên không có dấu phẩy, câu chỉ có 1 chữ số, câu đủ 4 chữ số, tô đồng thời hai vị trí dấu phẩy và bỏ trống cột số ở giữa. Các trường hợp hợp lệ được ghép đúng; hai vị trí dấu phẩy cùng tô và lỗi bỏ trống giữa dãy được đưa vào rà soát.
+Đã chạy kiểm thử logic cột thống nhất với dữ liệu mô phỏng: `7 | , | 5` → `7,5`; `- | 7 | , | 5` → `-7,5`; `7 | 5 | , | 2` → `75,2`; `1 | , | 2 | 3` → `1,23`; `- | 1 | 2 | 3` → `-123`; `1 | 2 | 3 | 4` → `1234`. Nếu bỏ trống một cột giữa rồi tô cột bên phải, câu được đưa vào rà soát.
 
-Các ngưỡng đã được kiểm tra thêm với dấu phẩy/dấu âm tô nhạt hơn chữ số. Kiểm thử mô phỏng không thay thế thử nghiệm ảnh chụp thực tế từ điện thoại và bút chì của học sinh.
+Các dấu đặc biệt và chữ số dùng cùng quy trình so sánh trong một cột (nhóm 11 lựa chọn ở cột 1–3 và nhóm 10 lựa chọn ở cột 4). Kiểm thử mô phỏng không thay thế thử nghiệm ảnh chụp thực tế từ điện thoại và bút chì của học sinh.
+
+
+## Phiên bản V1.1 – Bốn cột lựa chọn thống nhất ở Phần III
+- Nhãn **V1.1** hiển thị ở đầu giao diện, cạnh tên OMR Chấm phiếu.
+- Bốn cột Phần III là bốn nhóm lựa chọn loại trừ lẫn nhau: cột 1 gồm dấu `-` hoặc số 0–9; cột 2 gồm dấu `,` sau chữ số thứ nhất hoặc số 0–9; cột 3 gồm dấu `,` sau chữ số thứ hai hoặc số 0–9; cột 4 gồm số 0–9.
+- Khi một cột đã chọn dấu `-` hoặc `,`, các ô số 0–9 còn lại trong cùng cột chuyển sang màu trung tính, không bị đánh dấu đỏ. Khi chọn số, ô dấu đặc biệt cùng cột cũng chuyển sang màu trung tính.
+- Ví dụ: `7 | , | 5 | trống` → `7,5`; `- | 7 | , | 5` → `-7,5`; `7 | 5 | , | 2` → `75,2`; `1 | , | 2 | 3` → `1,23`.
+- Các lựa chọn được ghép từ trái sang phải. Cột trống bên phải sau lựa chọn cuối không bị đánh dấu đỏ; bỏ trống ở giữa dãy rồi tô cột bên phải sẽ được cảnh báo.
+- Đáp án tối đa 4 ký tự theo 4 cột của phiếu và phải có ít nhất một chữ số. Vì vậy `12,34` có 5 ký tự, không hợp lệ với phiếu 4 cột.
+- Overlay, cửa sổ rà soát và Excel chi tiết hiển thị từng cột là số, dấu trừ, dấu phẩy hoặc để trống.
+
+### Kiểm thử V1.1
+Đã kiểm tra cú pháp JavaScript và chạy thử logic ghép cột cho `7,5`, `-7,5`, `75,2`, `1,23`, `-123`, `1234` và trường hợp bỏ trống cột giữa. Đã kiểm tra overlay: khi cột 2 chọn dấu phẩy, dấu phẩy chuyển xanh, các số 0–9 bên dưới cùng cột chuyển màu trung tính, không đỏ; cột bên phải không dùng được bỏ qua. Các phép thử dùng dữ liệu mô phỏng, chưa thay thế thử nghiệm với ảnh chụp bút chì thực tế trên điện thoại.

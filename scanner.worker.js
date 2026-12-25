@@ -475,83 +475,6 @@ function classifyDigitColumn(scores) {
   };
 }
 
-function classifyShortControl(scores) {
-  // The minus and decimal bubbles are smaller/less heavily shaded in many
-  // phone photos than the digit bubbles. Use a dedicated, lower threshold.
-  // A clear relative winner is retained as RESIDUE (the answer is still
-  // decoded and scored, while the teacher gets an orange audit mark).
-  const ranked = scores.map((score, i) => ({ ...score, i }))
-    .sort((a, b) => b.score - a.score);
-  const first = ranked[0] || { score: 0, i: -1, mean: 0, coverage: 0 };
-  const second = ranked[1] || { score: 0, i: -1, mean: 0, coverage: 0 };
-  const hasInkEvidence = (item, minScore) =>
-    item.score >= minScore && (item.mean >= 0.045 || item.coverage >= 0.035);
-
-  // The minus control is a single optional bubble. Since there is no second
-  // alternative, require actual center ink; lighter but visible marks are
-  // decoded as RESIDUE instead of silently becoming a positive number.
-  if (scores.length === 1) {
-    if (hasInkEvidence(first, 0.115) && (first.mean >= 0.075 || first.coverage >= 0.075)) {
-      return { selected: 0, candidate: 0, status: 'MARKED', top: first.score,
-        second: 0, margin: first.score, baseline: 0, contrast: first.score };
-    }
-    if (hasInkEvidence(first, 0.065)) {
-      return { selected: 0, candidate: 0, status: 'RESIDUE', top: first.score,
-        second: 0, margin: first.score, baseline: 0, contrast: first.score };
-    }
-    if (hasInkEvidence(first, 0.035)) {
-      return { selected: null, candidate: 0, status: 'UNCERTAIN', top: first.score,
-        second: 0, margin: first.score, baseline: 0, contrast: first.score };
-    }
-    return { selected: null, candidate: null, status: 'EMPTY', top: first.score,
-      second: 0, margin: first.score, baseline: 0, contrast: first.score };
-  }
-
-  // The two comma bubbles encode “comma after digit 1” and “comma after
-  // digit 2”. Compare them directly. The previous 0.14 absolute / 0.07
-  // margin threshold missed light pencil marks and caused e.g. 7,5 -> 75.
-  const baseline = Math.min(...scores.map(s => s.score));
-  const contrast = first.score - baseline;
-  const margin = first.score - second.score;
-  const firstHasInk = hasInkEvidence(first, 0.065);
-
-  // If both comma bubbles contain substantial ink, it is a double response
-  // even when one is darker. Do not let a 0.05–0.08 score gap hide a second
-  // clearly filled bubble.
-  if (first.score >= 0.19 && second.score >= 0.13) {
-    return { selected: null, candidate: first.i, status: 'DOUBLE', top: first.score,
-      second: second.score, margin, baseline, contrast };
-  }
-  if (first.score >= 0.19 && second.score >= 0.15 && margin < 0.075) {
-    return { selected: null, candidate: first.i, status: 'DOUBLE', top: first.score,
-      second: second.score, margin, baseline, contrast };
-  }
-  // Two similarly shaded lighter comma bubbles must not be mistaken for
-  // “no comma”. Strong evidence is DOUBLE; faint evidence is UNCERTAIN.
-  if (firstHasInk && hasInkEvidence(second, 0.055) && margin < 0.035) {
-    return { selected: null, candidate: first.i,
-      status: first.score >= 0.12 ? 'DOUBLE' : 'UNCERTAIN', top: first.score,
-      second: second.score, margin, baseline, contrast };
-  }
-  if (firstHasInk && contrast >= 0.065 && margin >= 0.055) {
-    return { selected: first.i, candidate: first.i,
-      status: second.score >= 0.085 ? 'RESIDUE' : 'MARKED', top: first.score,
-      second: second.score, margin, baseline, contrast };
-  }
-  // A distinct medium/light fill still selects the correct comma position;
-  // RESIDUE keeps the result reviewable without dropping the punctuation.
-  if (firstHasInk && contrast >= 0.025 && margin >= 0.025) {
-    return { selected: first.i, candidate: first.i, status: 'RESIDUE', top: first.score,
-      second: second.score, margin, baseline, contrast };
-  }
-  if (hasInkEvidence(first, 0.035) && contrast >= 0.012 && margin >= 0.012) {
-    return { selected: null, candidate: first.i, status: 'UNCERTAIN', top: first.score,
-      second: second.score, margin, baseline, contrast };
-  }
-  return { selected: null, candidate: null, status: 'EMPTY', top: first.score,
-    second: second.score, margin, baseline, contrast };
-}
-
 function readDigitColumns(gray, w, h, xs, ys, offsets, zone = 'id', classifier = classifyChoice) {
   return xs.map(x => {
     const scores = ys.map(y => measureBubble(gray, w, h, x, y, offsets, zone));
@@ -565,107 +488,141 @@ function scoreSingleGroup(gray, w, h, xs, y, offsets, zone = '', classifier = cl
   return { ...classifier(scores), bubbles: scores };
 }
 
-// Part III: four digit columns (0-9), one optional minus bubble and one
-// optional decimal-position bubble. Students fill digit columns continuously
-// from left to right; blank columns to the right are unused, not wrong.
-function readShortAnswer(gray, w, h, xs, ys, offsets) {
-  const digitColumns = readDigitColumns(gray, w, h, xs, ys, offsets, 'p3', classifyDigitColumn);
-  const sign = scoreSingleGroup(gray, w, h, [xs[0]], 2010, offsets, 'p3', classifyShortControl);
-  const decimal = scoreSingleGroup(gray, w, h, [xs[1], xs[2]], 2050, offsets, 'p3', classifyShortControl);
+// Part III: four unified vertical columns. Each column has one mutually
+// exclusive choice: digit 0-9, or (where printed) a minus/comma symbol.
+// Column 1: minus OR digit; column 2: comma-after-1-digit OR digit;
+// column 3: comma-after-2-digits OR digit; column 4: digit only.
+function decodeShortAnswerColumns(columns) {
+  const active = columns.map((col, i) => ({ ...col, index: i }));
+  const occupied = active.map((c, i) => c.token != null || c.candidateToken != null ? i : -1)
+    .filter(i => i >= 0);
+  const lastSelected = occupied.length ? Math.max(...occupied) : -1;
+  const activeColumns = lastSelected >= 0 ? active.slice(0, lastSelected + 1) : [];
+  const hasGap = activeColumns.some(c => c.token == null && c.candidateToken == null);
+  const hasAmbiguous = active.some(c => ['DOUBLE', 'UNCERTAIN'].includes(c.status));
+  const hasResidue = active.some(c => c.status === 'RESIDUE');
+  const tokensByColumn = active.map(c => c.token ?? null);
+  const candidateTokensByColumn = active.map(c => c.token ?? c.candidateToken ?? null);
 
-  const selectedPositions = digitColumns.map((d, i) => d.value == null ? -1 : i).filter(i => i >= 0);
-  const lastSelected = selectedPositions.length ? Math.max(...selectedPositions) : -1;
-  const activeColumns = lastSelected >= 0 ? digitColumns.slice(0, lastSelected + 1) : [];
-  const trailingColumns = lastSelected >= 0 ? digitColumns.slice(lastSelected + 1) : digitColumns;
-  const activeUncertain = activeColumns.some(d => d.status === 'DOUBLE' || d.status === 'UNCERTAIN');
-  const trailingResidue = trailingColumns.some(d => ['DOUBLE', 'UNCERTAIN', 'RESIDUE'].includes(d.status));
-  const trailingAmbiguous = trailingColumns.some(d => ['DOUBLE', 'UNCERTAIN'].includes(d.status));
-  const hasDigitGap = lastSelected >= 0 && activeColumns.some(d => d.value == null);
-  const hasAmbiguousSign = sign.status === 'DOUBLE' || sign.status === 'UNCERTAIN';
-  const hasAmbiguousDecimal = decimal.status === 'DOUBLE' || decimal.status === 'UNCERTAIN';
+  const validateTokens = (tokens) => {
+    if (!tokens.length || tokens.length > 4 || tokens.some(t => t == null)) {
+      return { valid: false, reason: 'cần tô liên tiếp từ 1 đến 4 cột' };
+    }
+    const compact = tokens.join('');
+    const minusCount = tokens.filter(t => t === '-').length;
+    const commaCount = tokens.filter(t => t === ',').length;
+    const digitTokens = tokens.filter(t => /^[0-9]$/.test(String(t)));
+    if (digitTokens.length < 1) return { valid: false, reason: 'cần có ít nhất một chữ số từ 0 đến 9' };
+    if (minusCount > 1 || (minusCount && tokens[0] !== '-')) {
+      return { valid: false, reason: 'dấu trừ chỉ được chọn ở cột thứ nhất' };
+    }
+    if (commaCount > 1) return { valid: false, reason: 'chỉ được chọn một dấu phẩy' };
+    if (commaCount) {
+      const commaIndex = tokens.indexOf(',');
+      if (![1, 2].includes(commaIndex)) return { valid: false, reason: 'dấu phẩy chỉ được chọn ở cột thứ hai hoặc thứ ba' };
+      const before = tokens.slice(0, commaIndex).filter(t => /^[0-9]$/.test(String(t))).length;
+      const after = tokens.slice(commaIndex + 1).filter(t => /^[0-9]$/.test(String(t))).length;
+      if (before < 1 || after < 1) return { valid: false, reason: 'dấu phẩy phải nằm giữa các chữ số' };
+    }
+    if (tokens.some((t, i) => t === '-' && i !== 0)) return { valid: false, reason: 'dấu trừ không đúng vị trí' };
+    if (compact.length > 4) return { valid: false, reason: 'đáp án tối đa 4 ký tự' };
+    return { valid: true, answer: compact };
+  };
 
-  let answer = '';
-  let invalidReason = '';
-  let digits = '';
-  let decimalPosition = null;
-  if (activeUncertain || trailingAmbiguous || hasAmbiguousSign || hasAmbiguousDecimal) {
-    invalidReason = trailingAmbiguous ? 'có cột bên phải có dấu tô chưa rõ; cần xác nhận trước khi ghép số' : 'có cột chữ số đang dùng, dấu âm hoặc dấu phẩy chưa rõ';
-  } else if (hasDigitGap) {
-    invalidReason = 'có cột chữ số bị bỏ trống ở giữa';
+  let answer = '', invalidReason = '', candidateAnswer = '';
+  if (hasAmbiguous) {
+    invalidReason = 'có cột chứa lựa chọn chưa rõ hoặc tô nhiều ô; cần xác nhận';
+  } else if (hasGap) {
+    invalidReason = 'có cột bị bỏ trống ở giữa dãy lựa chọn';
   } else if (lastSelected >= 0) {
-    digits = activeColumns.map(d => d.value).join('');
-    // Physical form provides two comma positions: after digit 1 or digit 2.
-    decimalPosition = decimal.selected == null ? null : decimal.selected + 1;
-    if (digits.length < 1 || digits.length > 4) {
-      invalidReason = 'cần tô liên tiếp từ 1 đến 4 chữ số';
-    } else if (decimalPosition != null && digits.length <= decimalPosition) {
-      invalidReason = 'vị trí dấu phẩy không phù hợp với số chữ số đã tô';
-    } else {
-      answer = decimalPosition == null
-        ? digits
-        : digits.slice(0, decimalPosition) + ',' + digits.slice(decimalPosition);
-      if (sign.selected === 0) answer = '-' + answer;
-    }
-  } else if (sign.selected != null || decimal.selected != null || trailingResidue) {
-    invalidReason = 'có dấu hoặc vết tô nhưng chưa có chữ số';
+    const tokens = activeColumns.map(c => c.token);
+    const checked = validateTokens(tokens);
+    if (checked.valid) answer = checked.answer;
+    else invalidReason = checked.reason;
   }
 
-  const activeStatuses = activeColumns.map(d => d.status);
-  const statusPool = [...activeStatuses, sign.status, decimal.status];
-  const candidateDigitsByColumn = digitColumns.map(d => d.value ?? (d.candidate == null ? null : String(d.candidate)));
-  const candidateLast = candidateDigitsByColumn.reduce((lastIndex, value, i) => value == null ? lastIndex : i, -1);
-  let candidateAnswer = '';
-  if (candidateLast >= 0 && !answer && statusPool.some(s => ['UNCERTAIN', 'DOUBLE'].includes(s))) {
-    const candidateDigits = candidateDigitsByColumn.slice(0, candidateLast + 1);
-    if (candidateDigits.every(v => v != null)) {
-      const candidateComma = decimal.selected != null ? decimal.selected + 1 : (decimal.candidate != null && decimal.status === 'UNCERTAIN' ? decimal.candidate + 1 : null);
-      candidateAnswer = candidateDigits.join('');
-      if (candidateComma != null && candidateDigits.length > candidateComma) {
-        candidateAnswer = candidateAnswer.slice(0, candidateComma) + ',' + candidateAnswer.slice(candidateComma);
-      }
-      if (sign.selected === 0 || (sign.candidate === 0 && sign.status === 'UNCERTAIN')) candidateAnswer = '-' + candidateAnswer;
-      if (statusPool.some(s => ['UNCERTAIN', 'DOUBLE'].includes(s))) candidateAnswer += '?';
-    }
+  if (!answer && lastSelected >= 0) {
+    const candidateTokens = candidateTokensByColumn.slice(0, lastSelected + 1);
+    const candidateChecked = validateTokens(candidateTokens);
+    if (candidateChecked.valid) candidateAnswer = candidateChecked.answer + (hasAmbiguous ? '?' : '');
   }
+
   let status = 'EMPTY';
-  if (invalidReason) status = 'UNCERTAIN';
-  else if (statusPool.includes('DOUBLE')) status = 'DOUBLE';
-  else if (statusPool.includes('UNCERTAIN')) status = 'UNCERTAIN';
-  else if (statusPool.includes('RESIDUE') || trailingResidue) status = 'RESIDUE';
+  if (invalidReason) status = hasAmbiguous ? (active.some(c => c.status === 'DOUBLE') ? 'DOUBLE' : 'UNCERTAIN') : 'UNCERTAIN';
+  else if (hasResidue) status = 'RESIDUE';
   else if (answer) status = 'MARKED';
 
+  const digitsByColumn = active.map(c => c.token && /^[0-9]$/.test(c.token) ? c.token : null);
+  const candidateDigitsByColumn = active.map(c => {
+    const token = c.token ?? c.candidateToken;
+    return token != null && /^[0-9]$/.test(token) ? token : null;
+  });
+  const digitStatuses = active.map(c => c.token && /^[0-9]$/.test(c.token) ? c.status :
+    (c.token === '-' || c.token === ',' ? 'SPECIAL' : c.candidateToken === '-' || c.candidateToken === ',' ? c.status : c.status));
+  const commaIndex = tokensByColumn.indexOf(',');
   return {
-    answer, digits, candidateAnswer, status, invalidReason, lastSelected,
-    digitsByColumn: digitColumns.map(d => d.value),
-    candidateDigitsByColumn,
-    digitStatuses: digitColumns.map(d => d.status),
-    digitConfidenceByColumn: digitColumns.map(d => Number((d.confidence || 0).toFixed(3))),
-    digitScoreByColumn: digitColumns.map(d => Number((d.top || 0).toFixed(3))),
-    signSelected: sign.selected != null, signStatus: sign.status, signCandidate: sign.candidate,
-    decimalSelected: decimal.selected, decimalCandidate: decimal.candidate, decimalPosition, decimalStatus: decimal.status,
-    signScore: Number((sign.top || 0).toFixed(3)), decimalScores: decimal.bubbles.map(b => Number((b.score || 0).toFixed(3)))
+    answer, candidateAnswer, status, invalidReason, lastSelected,
+    tokensByColumn, candidateTokensByColumn, columnStatuses: active.map(c => c.status),
+    digits: digitsByColumn.filter(v => v != null).join(''),
+    digitsByColumn, candidateDigitsByColumn, digitStatuses,
+    digitConfidenceByColumn: active.map(c => Number((c.confidence || 0).toFixed(3))),
+    digitScoreByColumn: active.map(c => Number((c.top || 0).toFixed(3))),
+    signSelected: tokensByColumn[0] === '-', signStatus: active[0]?.status || 'EMPTY',
+    signCandidate: candidateTokensByColumn[0] === '-' ? 0 : null,
+    decimalSelected: commaIndex === 1 ? 0 : commaIndex === 2 ? 1 : null,
+    decimalCandidate: candidateTokensByColumn.indexOf(',') === 1 ? 0 : candidateTokensByColumn.indexOf(',') === 2 ? 1 : null,
+    decimalPosition: commaIndex < 0 ? null : tokensByColumn.slice(0, commaIndex).filter(t => /^[0-9]$/.test(String(t))).length,
+    decimalStatus: commaIndex >= 0 ? active[commaIndex].status : active.slice(1, 3).find(c => c.candidateToken === ',')?.status || 'EMPTY',
+    signScore: Number((active[0]?.top || 0).toFixed(3)),
+    decimalScores: active.slice(1, 3).map(c => Number((c.specialScore || 0).toFixed(3)))
   };
 }
 
+function readShortAnswer(gray, w, h, xs, ys, offsets) {
+  const columns = xs.map((x, columnIndex) => {
+    const digitScores = ys.map(y => measureBubble(gray, w, h, x, y, offsets, 'p3'));
+    let special = null, specialToken = null, specialScore = null;
+    if (columnIndex === 0) { special = measureBubble(gray, w, h, x, 2010, offsets, 'p3'); specialToken = '-'; }
+    else if (columnIndex === 1 || columnIndex === 2) { special = measureBubble(gray, w, h, x, 2050, offsets, 'p3'); specialToken = ','; }
+    const options = special ? [...digitScores, special] : digitScores;
+    const choice = classifyDigitColumn(options);
+    const tokenFor = index => index == null ? null : (special && index === 10 ? specialToken : String(index));
+    specialScore = special?.score ?? null;
+    return {
+      token: tokenFor(choice.selected), candidateToken: tokenFor(choice.candidate),
+      status: choice.status, selectedIndex: choice.selected, candidateIndex: choice.candidate,
+      top: choice.top, second: choice.second, margin: choice.margin,
+      confidence: choice.confidence, baseline: choice.baseline, contrast: choice.contrast,
+      digitScores, specialScore, specialToken, bubbles: options
+    };
+  });
+  return decodeShortAnswerColumns(columns);
+}
+
 function p3ColumnOverlayMode(meta, columnIndex) {
-  const digits = meta?.digitsByColumn || [];
-  const candidates = meta?.candidateDigitsByColumn || [];
-  const statuses = meta?.digitStatuses || [];
-  const last = Number.isInteger(meta?.lastSelected) ? meta.lastSelected : digits.reduce((lastIndex, value, i) => value == null ? lastIndex : i, -1);
-  const value = digits[columnIndex] ?? null;
+  const tokens = meta?.tokensByColumn || [];
+  const candidates = meta?.candidateTokensByColumn || [];
+  const statuses = meta?.columnStatuses || [];
+  const last = Number.isInteger(meta?.lastSelected) ? meta.lastSelected :
+    tokens.reduce((lastIndex, value, i) => value == null ? lastIndex : i, -1);
+  const token = tokens[columnIndex] ?? null;
   const candidate = candidates[columnIndex] ?? null;
   const status = statuses[columnIndex] || 'EMPTY';
-  if (last < 0) {
-    if (columnIndex !== 0) return candidate != null && ['DOUBLE', 'UNCERTAIN', 'RESIDUE'].includes(status) ? 'CANDIDATE' : 'UNUSED';
-    if (value != null) return 'ANSWER';
-    return candidate != null || ['DOUBLE', 'UNCERTAIN', 'RESIDUE'].includes(status) ? 'CANDIDATE' : 'MISSING';
-  }
-  if (columnIndex <= last) {
-    if (value != null) return 'ANSWER';
-    if (candidate != null || ['DOUBLE', 'UNCERTAIN', 'RESIDUE'].includes(status)) return 'CANDIDATE';
-    return 'GAP';
-  }
-  return candidate != null && ['DOUBLE', 'UNCERTAIN', 'RESIDUE'].includes(status) ? 'CANDIDATE' : 'UNUSED';
+  if (last < 0) return candidate != null && ['DOUBLE', 'UNCERTAIN', 'RESIDUE'].includes(status) ? 'CANDIDATE' : (columnIndex === 0 ? 'GAP' : 'UNUSED');
+  if (columnIndex > last) return candidate != null && ['DOUBLE', 'UNCERTAIN', 'RESIDUE'].includes(status) ? 'CANDIDATE' : 'UNUSED';
+  if (token != null) return 'ANSWER';
+  if (candidate != null || ['DOUBLE', 'UNCERTAIN', 'RESIDUE'].includes(status)) return 'CANDIDATE';
+  return 'GAP';
+}
+
+function p3BubbleOverlayColor(meta, columnIndex, optionToken) {
+  const mode = p3ColumnOverlayMode(meta, columnIndex);
+  if (mode === 'UNUSED') return null;
+  const token = meta?.tokensByColumn?.[columnIndex] ?? null;
+  const candidate = meta?.candidateTokensByColumn?.[columnIndex] ?? null;
+  if (mode === 'ANSWER') return token === optionToken ? '#16834a' : '#aab5ae';
+  if (mode === 'CANDIDATE') return candidate === optionToken ? '#e58a18' : '#aab5ae';
+  return '#d74343';
 }
 
 function analyzeBlur(gray, w, h) {
@@ -849,24 +806,20 @@ async function scanBitmap(bitmap, preferredOrientation = null, requestedCounts =
     const meta = p3Meta[q];
     for (let c = 0; c < 4; c++) {
       const mode = p3ColumnOverlayMode(meta, c);
-      if (mode === 'UNUSED') continue; // blank columns to the right are intentionally left untouched
+      if (mode === 'UNUSED') continue; // trailing columns are not required and stay neutral
       for (let r = 0; r < 10; r++) {
-        const isChosen = mode === 'ANSWER' && meta?.digitsByColumn?.[c] === String(r);
-        const isCandidate = mode === 'CANDIDATE' && meta?.candidateDigitsByColumn?.[c] === String(r);
-        const color = isChosen ? '#16834a' : isCandidate ? '#e58a18'
-          : mode === 'ANSWER' || mode === 'CANDIDATE' ? '#aab5ae'
-          : '#d74343';
-        drawBubble(P3_X[q][c], P3_Y[r], color, 9.5);
+        const color = p3BubbleOverlayColor(meta, c, String(r));
+        drawBubble(P3_X[q][c], P3_Y[r], color || '#aab5ae', 9.5);
       }
-    }
-    // Minus sign and comma are optional controls: an unmarked option is blank,
-    // not an error. Only selected or ambiguous/residual marks are highlighted.
-    if (meta?.signSelected) drawBubble(P3_X[q][0], 2010, '#16834a', 9.5);
-    else if (meta?.signStatus && meta.signStatus !== 'EMPTY') drawBubble(P3_X[q][0], 2010, '#e58a18', 9.5);
-    if (meta?.decimalSelected != null) {
-      for (let c = 0; c < 2; c++) drawBubble(P3_X[q][c + 1], 2050, meta.decimalSelected === c ? '#16834a' : '#aab5ae', 9.5);
-    } else if (meta?.decimalStatus && meta.decimalStatus !== 'EMPTY') {
-      for (let c = 0; c < 2; c++) drawBubble(P3_X[q][c + 1], 2050, '#e58a18', 9.5);
+      // The minus/comma bubble and digits below it are one 11-choice column.
+      // When a special symbol is selected, digit bubbles in that column are
+      // neutral rather than being painted red as missing digits.
+      const specialY = c === 0 ? 2010 : (c === 1 || c === 2 ? 2050 : null);
+      const specialToken = c === 0 ? '-' : (c === 1 || c === 2 ? ',' : null);
+      if (specialY != null) {
+        const color = p3BubbleOverlayColor(meta, c, specialToken);
+        drawBubble(P3_X[q][c], specialY, color || '#aab5ae', 9.5);
+      }
     }
   }
   ctx.fillStyle = 'rgba(255,255,255,.9)'; ctx.fillRect(24, 12, 490, 42);
@@ -902,4 +855,4 @@ self.onmessage = async (event) => {
 };
 
 // Pure helpers are exposed for deterministic automated tests only.
-self.__OMR_TEST__ = { readShortAnswer, p3ColumnOverlayMode, normalizeActiveCounts, classifyDigitColumn, classifyShortControl };
+self.__OMR_TEST__ = { readShortAnswer, decodeShortAnswerColumns, p3ColumnOverlayMode, p3BubbleOverlayColor, normalizeActiveCounts, classifyDigitColumn };

@@ -133,3 +133,6 @@
 /* Invalid short-answer keys are highlighted before they are used for scoring. */
 .answer-cell input.invalid-answer { border-color: var(--red); background: #fff4f3; color: #9d3030; }
 .answer-cell input.invalid-answer:focus { box-shadow: 0 0 0 3px rgba(198,75,75,.12); }
+
+/* App release label: visible beside the product name. */
+.version-badge{display:inline-flex;align-items:center;vertical-align:middle;margin-left:7px;padding:3px 7px;border-radius:6px;background:#e8f4ec;color:#176c53;font-size:10px;font-style:normal;font-weight:850;letter-spacing:.04em;}
