@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#123b34">
   <meta name="description" content="Ứng dụng chấm phiếu trắc nghiệm bằng camera, hỗ trợ hiệu chỉnh phiếu TLTN 2025.">
-  <title>OMR Chấm phiếu V1.1</title>
+  <title>OMR Chấm phiếu V1.2</title>
   <link rel="stylesheet" href="styles.css">
   <script defer src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
@@ -15,7 +15,7 @@
   <header class="topbar">
     <a class="brand" href="#" aria-label="OMR Chấm phiếu">
       <span class="brand-mark">O</span>
-      <span><b>OMR CHẤM PHIẾU <i class="version-badge">V1.1</i></b><small>TRỢ LÝ CHẤM TRẮC NGHIỆM</small></span>
+      <span><b>OMR CHẤM PHIẾU <i class="version-badge">V1.2</i></b><small>TRỢ LÝ CHẤM TRẮC NGHIỆM</small></span>
     </a>
     <div class="topbar-right">
       <span class="privacy-pill"><i></i> Xử lý tại thiết bị</span>
@@ -49,32 +49,41 @@
       <div class="setup-grid">
         <aside class="panel subject-panel">
           <div class="panel-kicker">CẤU HÌNH BÀI THI</div>
-          <label for="subjectSelect">Môn thi</label>
-          <select id="subjectSelect" class="control"></select>
-          <div class="subject-summary" id="subjectSummary"></div>
-          <div class="divider"></div>
-          <div class="panel-kicker">SỐ CÂU SỬ DỤNG</div>
-          <div class="count-grid">
-            <label><span>Phần I</span><input id="countP1" type="number" min="0" max="40" class="control small-number"></label>
-            <label><span>Phần II</span><input id="countP2" type="number" min="0" max="8" class="control small-number"></label>
-            <label><span>Phần III</span><input id="countP3" type="number" min="0" max="6" class="control small-number"></label>
+          <div class="subject-primary">
+            <div class="subject-select-field">
+              <label for="subjectSelect">Môn thi</label>
+              <select id="subjectSelect" class="control"></select>
+            </div>
+            <div class="subject-summary" id="subjectSummary"></div>
+            <div class="subject-count-block">
+              <div class="panel-kicker">SỐ CÂU SỬ DỤNG</div>
+              <div class="count-grid">
+                <label><span>Phần I</span><input id="countP1" type="number" min="0" max="40" class="control small-number"></label>
+                <label><span>Phần II</span><input id="countP2" type="number" min="0" max="8" class="control small-number"></label>
+                <label><span>Phần III</span><input id="countP3" type="number" min="0" max="6" class="control small-number"></label>
+              </div>
+              <div class="scoring-note" id="scoringNote"></div>
+            </div>
           </div>
-          <div class="scoring-note" id="scoringNote"></div>
-          <div class="divider"></div>
-          <div class="panel-kicker">ĐỐI CHIẾU SỐ BÁO DANH</div>
-          <p class="roster-help">Nạp danh sách SBD để cảnh báo phiếu có số báo danh không thuộc lớp/danh sách dự thi.</p>
-          <div class="roster-actions">
-            <label class="button button-quiet file-button">Nạp Excel SBD<input id="rosterFileInput" type="file" accept=".xlsx,.xls,.csv" hidden></label>
-            <button id="clearRosterBtn" class="text-button danger-text" type="button">Xóa danh sách</button>
+          <details class="roster-details">
+            <summary>Đối chiếu danh sách SBD <small>(không bắt buộc)</small></summary>
+            <div class="roster-content">
+              <p class="roster-help">Nạp danh sách SBD để cảnh báo phiếu không thuộc danh sách dự thi.</p>
+              <div class="roster-actions">
+                <label class="button button-quiet file-button">Nạp Excel SBD<input id="rosterFileInput" type="file" accept=".xlsx,.xls,.csv" hidden></label>
+                <button id="clearRosterBtn" class="text-button danger-text" type="button">Xóa danh sách</button>
+              </div>
+              <small id="rosterSummary" class="roster-summary">Chưa nạp danh sách · chỉ kiểm tra SBD thiếu/trùng</small>
+            </div>
+          </details>
+          <div class="subject-code-block">
+            <div class="panel-kicker">MÃ ĐỀ ĐANG SOẠN</div>
+            <div class="code-select-row">
+              <select id="keyCodeSelect" class="control"></select>
+              <button id="addCodeBtn" class="button button-quiet" type="button">+ Mã đề</button>
+            </div>
+            <button id="removeCodeBtn" class="text-button danger-text" type="button">Xóa mã đề đang chọn</button>
           </div>
-          <small id="rosterSummary" class="roster-summary">Chưa nạp danh sách · chỉ kiểm tra SBD thiếu/trùng</small>
-          <div class="divider"></div>
-          <div class="panel-kicker">MÃ ĐỀ ĐANG SOẠN</div>
-          <div class="code-select-row">
-            <select id="keyCodeSelect" class="control"></select>
-            <button id="addCodeBtn" class="button button-quiet" type="button">+ Mã đề</button>
-          </div>
-          <button id="removeCodeBtn" class="text-button danger-text" type="button">Xóa mã đề đang chọn</button>
         </aside>
 
         <div class="panel key-panel">

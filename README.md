@@ -1,4 +1,4 @@
-# OMR – Phiên bản camera nguyên bản
+# OMR – Phiên bản V1.2 (giao diện tối ưu cho điện thoại)
 
 ## Thay đổi camera
 - Quay lại cách xem trước ban đầu bằng thẻ `<video>` nhận trực tiếp luồng `getUserMedia`.
@@ -78,3 +78,18 @@ Các dấu đặc biệt và chữ số dùng cùng quy trình so sánh trong m�
 
 ### Kiểm thử V1.1
 Đã kiểm tra cú pháp JavaScript và chạy thử logic ghép cột cho `7,5`, `-7,5`, `75,2`, `1,23`, `-123`, `1234` và trường hợp bỏ trống cột giữa. Đã kiểm tra overlay: khi cột 2 chọn dấu phẩy, dấu phẩy chuyển xanh, các số 0–9 bên dưới cùng cột chuyển màu trung tính, không đỏ; cột bên phải không dùng được bỏ qua. Các phép thử dùng dữ liệu mô phỏng, chưa thay thế thử nghiệm với ảnh chụp bút chì thực tế trên điện thoại.
+
+
+## Phiên bản V1.2 – Tối ưu giao diện điện thoại
+- Nhãn phiên bản **V1.2** hiển thị cạnh tên ứng dụng để thuận tiện quản lý bản phát hành.
+- Thu gọn thanh đầu trang và thanh chuyển bước; ẩn phần giới thiệu dài trên màn hình nhỏ.
+- Tổ chức lại cấu hình môn, số câu và mã đề theo chiều rộng điện thoại; phần đối chiếu danh sách SBD chuyển thành mục mở rộng để không chiếm chỗ mặc định.
+- Nâng cỡ chữ, chiều cao ô nhập và nút thao tác để dễ chạm; tránh trình duyệt tự phóng to khi chạm vào ô nhập.
+- Rút gọn phần nhập đáp án: tab ba phần rõ ràng, lưới đáp án nhiều cột, vùng danh sách có cuộn riêng thay vì kéo cả trang.
+- Màn chấm bài khi camera chưa mở được bố trí gọn theo chiều dọc; khi mở camera, chế độ camera toàn màn hình hiện có được giữ nguyên.
+- Màn kết quả ưu tiên SBD, mã đề, điểm và trạng thái; ẩn các cột phụ trên điện thoại để bảng vừa chiều rộng. Các dữ liệu đầy đủ vẫn nằm trong hồ sơ bài chấm và file Excel xuất ra.
+- Các mục xuất ảnh, chấm lại và lọc theo phòng/lớp được chuyển thành các nút lớn, xếp thành lưới vừa màn hình.
+- Không thay đổi thuật toán nhận dạng, cấu hình số câu theo môn, quy tắc Phần III, dữ liệu đã lưu hoặc xử lý nguồn camera.
+
+### Kiểm tra V1.2
+Đã kiểm tra cú pháp JavaScript của ứng dụng và worker, cấu trúc HTML/CSS, các ID điều khiển được JavaScript tham chiếu và cấu trúc ZIP. CSS điện thoại được bổ sung theo các breakpoint 700 px và 360 px; camera live được loại trừ khỏi các quy tắc bố cục thông thường để giữ nguyên màn chụp toàn màn hình. Chưa kiểm thử trên thiết bị Android/iPhone thực tế; cần kiểm tra lại trên điện thoại đang sử dụng, đặc biệt các màn hình rộng 360–430 px.
