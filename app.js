@@ -214,7 +214,7 @@ function renderConfig() {
   $('countP1').value = config.p1;
   $('countP2').value = config.p2;
   $('countP3').value = config.p3;
-  $('subjectSummary').innerHTML = `<b>${config.minutes} phút</b> · ${config.p1} câu chọn A–D · ${config.p2} câu Đúng/Sai · ${config.p3} câu trả lời ngắn`;
+  $('subjectSummary').innerHTML = `<b>${config.minutes} phút</b> · ${config.p1} câu chọn A–D · ${config.p2} câu Đúng/Sai · ${config.p3} câu trả lời ngắn<br><small>Chỉ chấm số câu của môn đang chọn; ô dư trên phiếu được bỏ qua.</small>`;
   $('scoringNote').textContent = config.subject === 'Tin học'
     ? 'Tin học: 24 câu Phần I và 6 câu Đúng/Sai trên đề; thí sinh làm 2 câu chung + 2 câu theo một định hướng. App tự nhận diện nhóm câu được tô để tính tối đa 10 điểm.'
     : `Điểm: Phần I 0,25 điểm/câu; Phần II 0,1 – 1 điểm/câu theo số ý đúng; Phần III ${config.p3Point === 0.5 ? '0,5' : '0,25'} điểm/câu.`;
@@ -274,10 +274,10 @@ function renderKeyEditor() {
     host.querySelectorAll('[data-p2]').forEach(el => el.addEventListener('change', () => { key.p2[Number(el.dataset.p2)][Number(el.dataset.part)] = el.value; updateKeyCompleteness(); saveState(); }));
   } else {
     let html = '<div class="answer-grid">';
-    for (let i = 0; i < config.p3; i++) html += `<div class="answer-cell"><label>Câu ${i + 1}</label><input data-p3="${i}" type="text" inputmode="decimal" placeholder="VD: 12,34" value="${escapeHtml(key.p3[i])}"></div>`;
-    html += '</div><p class="scoring-note">Nhập đáp án theo cách viết trên đề, ví dụ 1,25 hoặc -0,5. Hệ thống so sánh giá trị số, chấp nhận dấu phẩy hoặc dấu chấm thập phân.</p>';
+    for (let i = 0; i < config.p3; i++) html += `<div class="answer-cell"><label>Câu ${i + 1}</label><input data-p3="${i}" type="text" inputmode="decimal" maxlength="6" placeholder="VD: 12,34 / -0,5" value="${escapeHtml(key.p3[i])}"></div>`;
+    html += '</div><p class="scoring-note">Nhập 1–4 chữ số liên tiếp từ trái sang phải. Dấu âm và dấu phẩy là ô riêng trên phiếu; dấu phẩy đặt sau chữ số thứ 1 hoặc thứ 2. Ví dụ: 12,34 · 0,5 · -0,25 · 1272.</p>';
     host.innerHTML = html;
-    host.querySelectorAll('[data-p3]').forEach(el => el.addEventListener('input', () => { key.p3[Number(el.dataset.p3)] = el.value.trim(); updateKeyCompleteness(); saveState(); }));
+    host.querySelectorAll('[data-p3]').forEach(el => el.addEventListener('input', () => { key.p3[Number(el.dataset.p3)] = el.value.trim(); el.classList.toggle('invalid-answer', !!el.value.trim() && parseDecimal(el.value) == null); el.title = el.classList.contains('invalid-answer') ? 'Đáp án phải có 1–4 chữ số; dấu phẩy sau chữ số 1 hoặc 2.' : ''; updateKeyCompleteness(); saveState(); }));
   }
   document.querySelectorAll('.key-tab').forEach(el => el.classList.toggle('active', el.dataset.keytab === keyTab));
   updateKeyCompleteness();
@@ -552,18 +552,23 @@ async function importAnswerExcel(file) {
 
 function parseDecimal(value) {
   if (value == null || String(value).trim() === '') return null;
-  // Handle Excel numeric cells and Vietnamese decimal-comma text consistently.
-  // Also accept a missing leading zero (",5" / ".5") and Unicode minus signs.
+  // Part III has four digit columns. The paper provides comma positions after
+  // digit 1 or 2, and a separate optional minus bubble.
   let s = String(value).trim()
     .replace(/[−–—﹣]/g, '-')
     .replace(/[＋]/g, '+')
-    .replace(/[٫]/g, '.')
-    .replace(/\s/g, '')
-    .replace(',', '.');
-  if (/^[+-]?\./.test(s)) s = s.replace(/^([+-]?)\./, '$10.');
-  if (!/^[+-]?\d+(\.\d+)?$/.test(s)) return null;
-  const n = Number(s);
-  return Number.isFinite(n) ? n : null;
+    .replace(/[٫]/g, ',')
+    .replace(/\s/g, '');
+  const match = s.match(/^(-?)(\d{1,4})(?:[.,](\d+))?$/);
+  if (!match) return null;
+  const integerDigits = match[2];
+  const fractionDigits = match[3] || '';
+  const digitCount = integerDigits.length + fractionDigits.length;
+  if (digitCount < 1 || digitCount > 4) return null;
+  if (fractionDigits && ![1, 2].includes(integerDigits.length)) return null;
+  const normalized = `${match[1]}${integerDigits}${fractionDigits ? '.' + fractionDigits : ''}`;
+  const number = Number(normalized);
+  return Number.isFinite(number) ? number : null;
 }
 
 function scoreRecord(record, addRuntimeWarnings = true) {
@@ -651,7 +656,14 @@ function scoreRecord(record, addRuntimeWarnings = true) {
       else if (Math.abs(got - expected) < 1e-8) { p3Correct++; result = 'CORRECT'; }
       else result = 'WRONG';
     }
-    p3Details.push({ question: q + 1, scannedRaw, scanned: got, expectedRaw, expected, result });
+    p3Details.push({ question: q + 1, scannedRaw, scanned: got, expectedRaw, expected, result,
+      digitsByColumn: record.p3Meta?.[q]?.digitsByColumn || [],
+      candidateDigitsByColumn: record.p3Meta?.[q]?.candidateDigitsByColumn || record.p3Meta?.[q]?.digitsByColumn || [],
+      candidateAnswer: record.p3Meta?.[q]?.candidateAnswer || '',
+      digitStatuses: record.p3Meta?.[q]?.digitStatuses || [],
+      digitConfidenceByColumn: record.p3Meta?.[q]?.digitConfidenceByColumn || [],
+      decimalPosition: record.p3Meta?.[q]?.decimalPosition ?? null,
+      signSelected: !!record.p3Meta?.[q]?.signSelected });
   }
   if (missingP3Keys.length) {
     addWarningUnique(warnings, `Chưa nhập đáp án Phần III câu ${missingP3Keys.join(', ')} cho mã đề ${code}.`);
@@ -703,6 +715,7 @@ function resultFromScan(scan, id, filename, context = {}) {
     // Keep every decoded short answer as a string all the way into scoreRecord.
     p3: Array.from({ length: 6 }, (_, q) => String(answers.p3?.[q] ?? '').trim()),
     p3Status: answers.p3Status || [],
+    p3Meta: Array.from({ length: 6 }, (_, q) => answers.p3Meta?.[q] || null),
     diagnostics: answers.diagnostics || {},
     baseWarnings: [...(scan.warnings || [])], warnings: [],
     manualEdited: false
@@ -718,7 +731,7 @@ async function processPhoto(bitmap, originalBlob, filename, options = {}) {
   scanBusy = true;
   $('qualityStatus').innerHTML = '<span class="status-dot"></span><span>Đang căn chỉnh và đọc ô…</span>';
   try {
-    const scan = await askWorker('scan', bitmap, Number.isInteger(options.orientation) ? { orientation: options.orientation } : {});
+    const scan = await askWorker('scan', bitmap, { ...(Number.isInteger(options.orientation) ? { orientation: options.orientation } : {}), activeCounts: { p1: config.p1, p2: config.p2, p3: config.p3 } });
     const id = options.id || recordId();
     const previousRecord = records.find(r => r.id === id);
     const context = options.preserveContext && previousRecord
@@ -761,7 +774,7 @@ async function renderLastScan(record, blob) {
   const url = URL.createObjectURL(blob);
   host.className = 'last-scan';
   const p3Audit = config.p3 && record.p3Details?.length
-    ? `<small class="last-p3-audit"><b>Phần III:</b> ${record.p3Details.map(d => `C${d.question}: đọc ${escapeHtml(d.scannedRaw || '—')} / đáp án ${escapeHtml(d.expectedRaw || '—')} ${d.result === 'CORRECT' ? '✓' : d.result === 'WRONG' ? '✕' : d.result === 'NO_READ' ? '…' : '?'}`).join(' · ')}</small>`
+    ? `<small class="last-p3-audit"><b>Phần III:</b> ${record.p3Details.map(d => { const states = d.digitStatuses || []; const values = d.candidateDigitsByColumn || d.digitsByColumn || []; const cols = values.map((v, i) => v == null ? '·' : ['UNCERTAIN', 'DOUBLE'].includes(states[i]) ? `${v}?` : v).join(' '); const guessed = d.candidateAnswer ? ` (dự đoán ${d.candidateAnswer})` : ''; return `C${d.question}: cột số [${escapeHtml(cols)}] → ${escapeHtml(d.scannedRaw || 'chưa chốt')}${escapeHtml(guessed)} / đáp án ${escapeHtml(d.expectedRaw || '—')} ${d.result === 'CORRECT' ? '✓' : d.result === 'WRONG' ? '✕' : d.result === 'NO_READ' ? '…' : '?'}`; }).join(' · ')}</small>`
     : '';
   host.innerHTML = `<img alt="Ảnh phiếu đã chấm" src="${url}" data-object-url="${url}"><b>SBD ${escapeHtml(record.sbd || 'Chưa đọc rõ')} · Mã đề ${escapeHtml(record.examCode || '????')}</b><span>${record.score == null ? 'Chưa tính được điểm' : `Điểm ${record.score.toFixed(2)}/10`} · ${record.warnings.length ? `${record.warnings.length} cảnh báo` : 'Không có cảnh báo'}</span>${p3Audit}<button class="text-button" id="editLastScanBtn" type="button">Sửa kết quả phiếu này →</button>`;
   $('editLastScanBtn').addEventListener('click', () => openEdit(record.id));
@@ -1088,7 +1101,8 @@ function openEdit(id) {
       const expectedText = String(recordKey?.p3?.[q] ?? '').trim() || 'CHƯA NHẬP';
       const detail = record.p3Details?.[q];
       const matchText = detail?.result === 'CORRECT' ? 'KHỚP' : detail?.result === 'WRONG' ? 'SAI' : detail?.result === 'NO_READ' ? 'CHƯA ĐỌC' : 'THIẾU ĐÁP ÁN';
-      html += `<label>Câu ${q + 1}<small class="p3-audit">Đáp án: ${escapeHtml(expectedText)} · Đọc: ${escapeHtml(record.p3?.[q] || '—')} · ${matchText}</small><input data-edit-p3="${q}" value="${escapeHtml(record.p3?.[q] || '')}" inputmode="decimal"></label>`;
+      const meta = record.p3Meta?.[q] || {}; const cols = meta.candidateDigitsByColumn || meta.digitsByColumn || []; const states = meta.digitStatuses || []; const colRead = cols.map((v, i) => v == null ? '·' : ['UNCERTAIN', 'DOUBLE'].includes(states[i]) ? `${v}?` : v).join(' '); const guessText = meta.candidateAnswer ? ` · Dự đoán: ${escapeHtml(meta.candidateAnswer)}` : '';
+      html += `<label>Câu ${q + 1}<small class="p3-audit">Cột số: [${escapeHtml(colRead || '—')}]${guessText} · Đáp án: ${escapeHtml(expectedText)} · Đọc: ${escapeHtml(record.p3?.[q] || '—')} · ${matchText}</small><input data-edit-p3="${q}" maxlength="6" value="${escapeHtml(record.p3?.[q] || '')}" inputmode="decimal"></label>`;
     }
     html += '</div></div>';
   }
@@ -1132,7 +1146,7 @@ function workbookRows(sourceRecords = getScopedRecords()) {
     r.p1Score ?? '', r.p2Score ?? '', r.p2Direction || '', `${r.p3Correct ?? 0}/${r.p3Available ?? 0}`, r.p3Score ?? '', r.score ?? '',
     r.needsReview ? 'Can ra soat' : 'Da cham', (r.warnings || []).join(' | ')
   ]));
-  const detailHeader = ['STT', 'Phong', 'Lop', 'SBD', 'MaDe', ...Array.from({ length: config.p1 }, (_, i) => `P1_${i + 1}`), ...Array.from({ length: config.p2 }, (_, i) => ['a','b','c','d'].map(x => `P2_${i + 1}${x}`)).flat(), ...Array.from({ length: config.p3 }, (_, i) => [`P3_${i + 1}_DaDoc`, `P3_${i + 1}_DapAn`, `P3_${i + 1}_KetQua`]).flat(), 'Ghi chu'];
+  const detailHeader = ['STT', 'Phong', 'Lop', 'SBD', 'MaDe', ...Array.from({ length: config.p1 }, (_, i) => `P1_${i + 1}`), ...Array.from({ length: config.p2 }, (_, i) => ['a','b','c','d'].map(x => `P2_${i + 1}${x}`)).flat(), ...Array.from({ length: config.p3 }, (_, i) => [`P3_${i + 1}_Cot1`, `P3_${i + 1}_Cot2`, `P3_${i + 1}_Cot3`, `P3_${i + 1}_Cot4`, `P3_${i + 1}_DauAm`, `P3_${i + 1}_ViTriPhay`, `P3_${i + 1}_DaDoc`, `P3_${i + 1}_DuDoan`, `P3_${i + 1}_DapAn`, `P3_${i + 1}_KetQua`]).flat(), 'Ghi chu'];
   const detail = [detailHeader];
   sourceRecords.forEach((r, i) => {
     const row = [i + 1, r.room || '', r.className || '', r.sbd || '', r.examCode || ''];
@@ -1141,7 +1155,9 @@ function workbookRows(sourceRecords = getScopedRecords()) {
     for (let q = 0; q < config.p3; q++) {
       const detailP3 = r.p3Details?.[q];
       const statusLabel = detailP3?.result === 'CORRECT' ? 'Dung' : detailP3?.result === 'WRONG' ? 'Sai' : detailP3?.result === 'NO_READ' ? 'Chua doc' : 'Chua nhap dap an';
-      row.push(r.p3?.[q] || '', detailP3?.expectedRaw || '', statusLabel);
+      const p3Meta = r.p3Meta?.[q] || {};
+      const cols = p3Meta.digitsByColumn || [];
+      row.push(cols[0] ?? '', cols[1] ?? '', cols[2] ?? '', cols[3] ?? '', p3Meta.signSelected ? '-' : '', p3Meta.decimalPosition ?? '', r.p3?.[q] || '', p3Meta.candidateAnswer || '', detailP3?.expectedRaw || '', statusLabel);
     }
     row.push((r.warnings || []).join(' | '));
     detail.push(row);

@@ -437,52 +437,114 @@ function classifyChoice(scores) {
   return { selected, status, top: first.score, second: second.score, margin: first.score - second.score };
 }
 
-function readDigitColumns(gray, w, h, xs, ys, offsets, zone = 'id') {
+function classifyDigitColumn(scores) {
+  // Ten digits are alternatives in one column. Use both absolute ink and
+  // separation from the other nine bubbles. Pencil marks are often lighter
+  // than pen marks, so a clear, unique mid-strength mark is retained as
+  // RESIDUE (readable but flagged) instead of being discarded as no answer.
+  const ranked = scores.map((score, i) => ({ ...score, i })).sort((a, b) => b.score - a.score);
+  const first = ranked[0] || { score: 0, i: -1, coverage: 0, mean: 0 };
+  const second = ranked[1] || { score: 0, i: -1 };
+  const values = scores.map(s => s.score);
+  const baseline = median(values);
+  const deviations = values.map(v => Math.abs(v - baseline));
+  const noise = median(deviations);
+  const contrast = first.score - baseline;
+  const margin = first.score - second.score;
+  const candidate = first.score >= 0.075 && contrast >= Math.max(0.04, noise * 2.2)
+    ? first.i : null;
+  let selected = null, status = 'EMPTY';
+
+  // Two comparably dark bubbles are a genuine double response.
+  if (first.score >= 0.22 && second.score >= 0.16 && margin < 0.075) {
+    status = 'DOUBLE';
+  } else if (first.score >= 0.17 && contrast >= 0.095 && margin >= 0.055) {
+    selected = first.i;
+    status = second.score >= 0.095 ? 'RESIDUE' : 'MARKED';
+  } else if (first.score >= 0.11 && contrast >= 0.065 && margin >= 0.04 && first.coverage >= 0.07) {
+    // Unique but lighter fill: keep its digit, mark orange for a quick review.
+    selected = first.i;
+    status = 'RESIDUE';
+  } else if (candidate != null) {
+    status = 'UNCERTAIN';
+  }
+  return {
+    selected, candidate, status, top: first.score, second: second.score,
+    margin, baseline, contrast, noise,
+    confidence: first.score > 0 ? clamp((contrast / Math.max(0.08, first.score)) * (margin / Math.max(0.08, first.score)), 0, 1) : 0
+  };
+}
+
+function classifyShortControl(scores) {
+  // Lower-strength, relative threshold for the one minus bubble / two comma
+  // bubbles. This is intentionally separate from the A-D and True/False rules.
+  const ranked = scores.map((score, i) => ({ ...score, i })).sort((a, b) => b.score - a.score);
+  const first = ranked[0] || { score: 0, i: -1 };
+  const second = ranked[1] || { score: 0, i: -1 };
+  if (scores.length === 1) {
+    if (first.score >= 0.15) return { selected: 0, candidate: 0, status: 'MARKED', top: first.score, second: 0, margin: first.score };
+    if (first.score >= 0.085) return { selected: 0, candidate: 0, status: 'RESIDUE', top: first.score, second: 0, margin: first.score };
+    if (first.score >= 0.055) return { selected: null, candidate: 0, status: 'UNCERTAIN', top: first.score, second: 0, margin: first.score };
+    return { selected: null, candidate: null, status: 'EMPTY', top: first.score, second: 0, margin: first.score };
+  }
+  const baseline = scores.length === 2 ? Math.min(...scores.map(s => s.score)) : median(scores.map(s => s.score));
+  const contrast = first.score - baseline;
+  const margin = first.score - second.score;
+  let selected = null, status = 'EMPTY';
+  if (first.score >= 0.21 && second.score >= 0.15 && margin < 0.07) status = 'DOUBLE';
+  else if (first.score >= 0.14 && contrast >= 0.07 && margin >= 0.045) {
+    selected = first.i; status = second.score >= 0.085 ? 'RESIDUE' : 'MARKED';
+  } else if (first.score >= 0.07 && contrast >= 0.04) status = 'UNCERTAIN';
+  return { selected, candidate: first.score >= 0.07 && contrast >= 0.04 ? first.i : null, status, top: first.score, second: second.score, margin, baseline, contrast };
+}
+
+function readDigitColumns(gray, w, h, xs, ys, offsets, zone = 'id', classifier = classifyChoice) {
   return xs.map(x => {
     const scores = ys.map(y => measureBubble(gray, w, h, x, y, offsets, zone));
-    const choice = classifyChoice(scores);
+    const choice = classifier(scores);
     return { value: choice.selected == null ? null : String(choice.selected), ...choice, bubbles: scores };
   });
 }
 
-function scoreSingleGroup(gray, w, h, xs, y, offsets, zone = '') {
+function scoreSingleGroup(gray, w, h, xs, y, offsets, zone = '', classifier = classifyChoice) {
   const scores = xs.map(x => measureBubble(gray, w, h, x, y, offsets, zone));
-  return { ...classifyChoice(scores), bubbles: scores };
+  return { ...classifier(scores), bubbles: scores };
 }
 
-// Part III has four digit columns, but the last one or more columns may be
-// intentionally blank. Only a blank inside the digit sequence is invalid.
+// Part III: four digit columns (0-9), one optional minus bubble and one
+// optional decimal-position bubble. Students fill digit columns continuously
+// from left to right; blank columns to the right are unused, not wrong.
 function readShortAnswer(gray, w, h, xs, ys, offsets) {
-  const digitColumns = readDigitColumns(gray, w, h, xs, ys, offsets, 'p3');
-  const sign = scoreSingleGroup(gray, w, h, [xs[0]], 2010, offsets, 'p3');
-  const decimal = scoreSingleGroup(gray, w, h, [xs[1], xs[2]], 2050, offsets, 'p3');
+  const digitColumns = readDigitColumns(gray, w, h, xs, ys, offsets, 'p3', classifyDigitColumn);
+  const sign = scoreSingleGroup(gray, w, h, [xs[0]], 2010, offsets, 'p3', classifyShortControl);
+  const decimal = scoreSingleGroup(gray, w, h, [xs[1], xs[2]], 2050, offsets, 'p3', classifyShortControl);
 
-  const selectedPositions = digitColumns
-    .map((d, i) => d.value == null ? -1 : i)
-    .filter(i => i >= 0);
+  const selectedPositions = digitColumns.map((d, i) => d.value == null ? -1 : i).filter(i => i >= 0);
   const lastSelected = selectedPositions.length ? Math.max(...selectedPositions) : -1;
   const activeColumns = lastSelected >= 0 ? digitColumns.slice(0, lastSelected + 1) : [];
   const trailingColumns = lastSelected >= 0 ? digitColumns.slice(lastSelected + 1) : digitColumns;
   const activeUncertain = activeColumns.some(d => d.status === 'DOUBLE' || d.status === 'UNCERTAIN');
-  // A faint/erased mark in a column after the final clearly selected digit
-  // must trigger review, but should not erase an otherwise readable answer.
-  // Previously any uncertain trailing blank column blanked the whole response,
-  // which is why many Part III answers never reached scoring.
-  const trailingResidue = trailingColumns.some(d => d.status === 'DOUBLE' || d.status === 'UNCERTAIN');
+  const trailingResidue = trailingColumns.some(d => ['DOUBLE', 'UNCERTAIN', 'RESIDUE'].includes(d.status));
+  const trailingAmbiguous = trailingColumns.some(d => ['DOUBLE', 'UNCERTAIN'].includes(d.status));
   const hasDigitGap = lastSelected >= 0 && activeColumns.some(d => d.value == null);
   const hasAmbiguousSign = sign.status === 'DOUBLE' || sign.status === 'UNCERTAIN';
   const hasAmbiguousDecimal = decimal.status === 'DOUBLE' || decimal.status === 'UNCERTAIN';
 
   let answer = '';
   let invalidReason = '';
-  if (activeUncertain || hasAmbiguousSign || hasAmbiguousDecimal) {
-    invalidReason = 'có cột chữ số đang dùng, dấu âm hoặc dấu phẩy chưa rõ';
+  let digits = '';
+  let decimalPosition = null;
+  if (activeUncertain || trailingAmbiguous || hasAmbiguousSign || hasAmbiguousDecimal) {
+    invalidReason = trailingAmbiguous ? 'có cột bên phải có dấu tô chưa rõ; cần xác nhận trước khi ghép số' : 'có cột chữ số đang dùng, dấu âm hoặc dấu phẩy chưa rõ';
   } else if (hasDigitGap) {
     invalidReason = 'có cột chữ số bị bỏ trống ở giữa';
   } else if (lastSelected >= 0) {
-    const digits = activeColumns.map(d => d.value).join('');
-    const decimalPosition = decimal.selected == null ? null : decimal.selected === 0 ? 1 : 2;
-    if (decimalPosition != null && digits.length <= decimalPosition) {
+    digits = activeColumns.map(d => d.value).join('');
+    // Physical form provides two comma positions: after digit 1 or digit 2.
+    decimalPosition = decimal.selected == null ? null : decimal.selected + 1;
+    if (digits.length < 1 || digits.length > 4) {
+      invalidReason = 'cần tô liên tiếp từ 1 đến 4 chữ số';
+    } else if (decimalPosition != null && digits.length <= decimalPosition) {
       invalidReason = 'vị trí dấu phẩy không phù hợp với số chữ số đã tô';
     } else {
       answer = decimalPosition == null
@@ -491,11 +553,26 @@ function readShortAnswer(gray, w, h, xs, ys, offsets) {
       if (sign.selected === 0) answer = '-' + answer;
     }
   } else if (sign.selected != null || decimal.selected != null || trailingResidue) {
-    invalidReason = 'có dấu hoặc cột chữ số chưa rõ nhưng chưa xác định được dãy số';
+    invalidReason = 'có dấu hoặc vết tô nhưng chưa có chữ số';
   }
 
   const activeStatuses = activeColumns.map(d => d.status);
   const statusPool = [...activeStatuses, sign.status, decimal.status];
+  const candidateDigitsByColumn = digitColumns.map(d => d.value ?? (d.candidate == null ? null : String(d.candidate)));
+  const candidateLast = candidateDigitsByColumn.reduce((lastIndex, value, i) => value == null ? lastIndex : i, -1);
+  let candidateAnswer = '';
+  if (candidateLast >= 0 && !answer && statusPool.some(s => ['UNCERTAIN', 'DOUBLE'].includes(s))) {
+    const candidateDigits = candidateDigitsByColumn.slice(0, candidateLast + 1);
+    if (candidateDigits.every(v => v != null)) {
+      const candidateComma = decimal.selected != null ? decimal.selected + 1 : (decimal.candidate != null && decimal.status === 'UNCERTAIN' ? decimal.candidate + 1 : null);
+      candidateAnswer = candidateDigits.join('');
+      if (candidateComma != null && candidateDigits.length > candidateComma) {
+        candidateAnswer = candidateAnswer.slice(0, candidateComma) + ',' + candidateAnswer.slice(candidateComma);
+      }
+      if (sign.selected === 0 || (sign.candidate === 0 && sign.status === 'UNCERTAIN')) candidateAnswer = '-' + candidateAnswer;
+      if (statusPool.some(s => ['UNCERTAIN', 'DOUBLE'].includes(s))) candidateAnswer += '?';
+    }
+  }
   let status = 'EMPTY';
   if (invalidReason) status = 'UNCERTAIN';
   else if (statusPool.includes('DOUBLE')) status = 'DOUBLE';
@@ -504,14 +581,36 @@ function readShortAnswer(gray, w, h, xs, ys, offsets) {
   else if (answer) status = 'MARKED';
 
   return {
-    answer, status, invalidReason,
-    digits: digitColumns.map(d => d.value),
+    answer, digits, candidateAnswer, status, invalidReason, lastSelected,
+    digitsByColumn: digitColumns.map(d => d.value),
+    candidateDigitsByColumn,
     digitStatuses: digitColumns.map(d => d.status),
-    signSelected: sign.selected != null,
-    signStatus: sign.status,
-    decimalSelected: decimal.selected,
-    decimalStatus: decimal.status
+    digitConfidenceByColumn: digitColumns.map(d => Number((d.confidence || 0).toFixed(3))),
+    digitScoreByColumn: digitColumns.map(d => Number((d.top || 0).toFixed(3))),
+    signSelected: sign.selected != null, signStatus: sign.status, signCandidate: sign.candidate,
+    decimalSelected: decimal.selected, decimalCandidate: decimal.candidate, decimalPosition, decimalStatus: decimal.status
   };
+}
+
+function p3ColumnOverlayMode(meta, columnIndex) {
+  const digits = meta?.digitsByColumn || [];
+  const candidates = meta?.candidateDigitsByColumn || [];
+  const statuses = meta?.digitStatuses || [];
+  const last = Number.isInteger(meta?.lastSelected) ? meta.lastSelected : digits.reduce((lastIndex, value, i) => value == null ? lastIndex : i, -1);
+  const value = digits[columnIndex] ?? null;
+  const candidate = candidates[columnIndex] ?? null;
+  const status = statuses[columnIndex] || 'EMPTY';
+  if (last < 0) {
+    if (columnIndex !== 0) return candidate != null && ['DOUBLE', 'UNCERTAIN', 'RESIDUE'].includes(status) ? 'CANDIDATE' : 'UNUSED';
+    if (value != null) return 'ANSWER';
+    return candidate != null || ['DOUBLE', 'UNCERTAIN', 'RESIDUE'].includes(status) ? 'CANDIDATE' : 'MISSING';
+  }
+  if (columnIndex <= last) {
+    if (value != null) return 'ANSWER';
+    if (candidate != null || ['DOUBLE', 'UNCERTAIN', 'RESIDUE'].includes(status)) return 'CANDIDATE';
+    return 'GAP';
+  }
+  return candidate != null && ['DOUBLE', 'UNCERTAIN', 'RESIDUE'].includes(status) ? 'CANDIDATE' : 'UNUSED';
 }
 
 function analyzeBlur(gray, w, h) {
@@ -559,7 +658,20 @@ function addWarning(warnings, message) {
   if (!warnings.includes(message)) warnings.push(message);
 }
 
-async function scanBitmap(bitmap, preferredOrientation = null) {
+function normalizeActiveCounts(input = {}) {
+  const number = (value, fallback, maximum) => {
+    const n = Number(value);
+    return Number.isFinite(n) ? clamp(Math.round(n), 0, maximum) : fallback;
+  };
+  return {
+    p1: number(input.p1, 40, 40),
+    p2: number(input.p2, 8, 8),
+    p3: number(input.p3, 6, 6)
+  };
+}
+
+async function scanBitmap(bitmap, preferredOrientation = null, requestedCounts = null) {
+  const activeCounts = normalizeActiveCounts(requestedCounts || {});
   // A camera capture explicitly passes 0 and is never rotated. Uploaded image
   // batches without a preferred orientation retain automatic orientation
   // detection so files from scanners/phones remain convenient to import.
@@ -599,6 +711,7 @@ async function scanBitmap(bitmap, preferredOrientation = null) {
 
   const p1 = [], p1Status = [];
   for (let q = 0; q < 40; q++) {
+    if (q >= activeCounts.p1) { p1.push(null); p1Status.push('UNUSED'); continue; }
     const block = Math.floor(q / 10), row = q % 10;
     const g = scoreSingleGroup(gray, w, h, P1_X[block], P1_Y[row], offsets, 'p1');
     p1.push(g.selected == null ? null : 'ABCD'[g.selected]);
@@ -609,6 +722,7 @@ async function scanBitmap(bitmap, preferredOrientation = null) {
 
   const p2 = [], p2Status = [];
   for (let q = 0; q < 8; q++) {
+    if (q >= activeCounts.p2) { p2.push(Array(4).fill(null)); p2Status.push(Array(4).fill('UNUSED')); continue; }
     const rowAnswers = [], rowStates = [];
     for (let part = 0; part < 4; part++) {
       const g = scoreSingleGroup(gray, w, h, P2_X[q], P2_Y[part], offsets, 'p2');
@@ -622,6 +736,7 @@ async function scanBitmap(bitmap, preferredOrientation = null) {
 
   const p3 = [], p3Status = [], p3Meta = [];
   for (let q = 0; q < 6; q++) {
+    if (q >= activeCounts.p3) { p3.push(''); p3Status.push('UNUSED'); p3Meta.push(null); continue; }
     const decoded = readShortAnswer(gray, w, h, P3_X[q], P3_Y, offsets);
     p3.push(decoded.answer);
     p3Status.push(decoded.status);
@@ -634,7 +749,7 @@ async function scanBitmap(bitmap, preferredOrientation = null) {
 
   const answers = { sbd, examCode, p1, p1Status, p2, p2Status, p3, p3Status, p3Meta,
     idStates: { sbd: sbdDigits.map(d => d.status), code: codeDigits.map(d => d.status) },
-    diagnostics: { markerCount: best.markers.length, outerFiducials: fiducials.length, localAnchors: offsets.length, localAnchorGroups: groupCounts, orientation: best.angle, sharpness: Math.round(analyzeBlur(gray, w, h)) } };
+    diagnostics: { markerCount: best.markers.length, outerFiducials: fiducials.length, localAnchors: offsets.length, localAnchorGroups: groupCounts, activeCounts, orientation: best.angle, sharpness: Math.round(analyzeBlur(gray, w, h)) } };
 
   const canvas = new OffscreenCanvas(w, h);
   const ctx = canvas.getContext('2d');
@@ -667,25 +782,36 @@ async function scanBitmap(bitmap, preferredOrientation = null) {
       drawBubble(CODE_X[col], ID_Y[digit], selected ? '#16834a' : colorFor(codeDigits[col].status), 7.5);
     }
   }
-  for (let q = 0; q < 40; q++) {
+  for (let q = 0; q < activeCounts.p1; q++) {
     const b = Math.floor(q / 10), r = q % 10;
     for (let c = 0; c < 4; c++) drawBubble(P1_X[b][c], P1_Y[r], p1Status[q] === 'MARKED' && p1[q] === 'ABCD'[c] ? '#16834a' : colorFor(p1Status[q]), 10);
   }
-  for (let q = 0; q < 8; q++) for (let r = 0; r < 4; r++) for (let c = 0; c < 2; c++) {
+  for (let q = 0; q < activeCounts.p2; q++) for (let r = 0; r < 4; r++) for (let c = 0; c < 2; c++) {
     const st = p2Status[q][r];
     drawBubble(P2_X[q][c], P2_Y[r], p2[q][r] != null && (p2[q][r] === (c === 0)) ? '#16834a' : colorFor(st), 10);
   }
-  for (let q = 0; q < 6; q++) {
+  for (let q = 0; q < activeCounts.p3; q++) {
     const meta = p3Meta[q];
-    for (let c = 0; c < 4; c++) for (let r = 0; r < 10; r++) {
-      const isChosen = meta?.digits?.[c] === String(r);
-      const colStatus = meta?.digitStatuses?.[c] || 'EMPTY';
-      drawBubble(P3_X[q][c], P3_Y[r], isChosen ? '#16834a' : colorFor(colStatus), 9.5);
+    for (let c = 0; c < 4; c++) {
+      const mode = p3ColumnOverlayMode(meta, c);
+      if (mode === 'UNUSED') continue; // blank columns to the right are intentionally left untouched
+      for (let r = 0; r < 10; r++) {
+        const isChosen = mode === 'ANSWER' && meta?.digitsByColumn?.[c] === String(r);
+        const isCandidate = mode === 'CANDIDATE' && meta?.candidateDigitsByColumn?.[c] === String(r);
+        const color = isChosen ? '#16834a' : isCandidate ? '#e58a18'
+          : mode === 'ANSWER' || mode === 'CANDIDATE' ? '#aab5ae'
+          : '#d74343';
+        drawBubble(P3_X[q][c], P3_Y[r], color, 9.5);
+      }
     }
-    drawBubble(P3_X[q][0], 2010, meta?.signSelected ? '#16834a' : colorFor(meta?.signStatus || 'EMPTY'), 9.5);
-    for (let c = 0; c < 2; c++) {
-      const chosen = meta?.decimalSelected === c;
-      drawBubble(P3_X[q][c + 1], 2050, chosen ? '#16834a' : colorFor(meta?.decimalStatus || 'EMPTY'), 9.5);
+    // Minus sign and comma are optional controls: an unmarked option is blank,
+    // not an error. Only selected or ambiguous/residual marks are highlighted.
+    if (meta?.signSelected) drawBubble(P3_X[q][0], 2010, '#16834a', 9.5);
+    else if (meta?.signStatus && meta.signStatus !== 'EMPTY') drawBubble(P3_X[q][0], 2010, '#e58a18', 9.5);
+    if (meta?.decimalSelected != null) {
+      for (let c = 0; c < 2; c++) drawBubble(P3_X[q][c + 1], 2050, meta.decimalSelected === c ? '#16834a' : '#aab5ae', 9.5);
+    } else if (meta?.decimalStatus && meta.decimalStatus !== 'EMPTY') {
+      for (let c = 0; c < 2; c++) drawBubble(P3_X[q][c + 1], 2050, '#e58a18', 9.5);
     }
   }
   ctx.fillStyle = 'rgba(255,255,255,.9)'; ctx.fillRect(24, 12, 490, 42);
@@ -699,7 +825,7 @@ async function scanBitmap(bitmap, preferredOrientation = null) {
 }
 
 self.onmessage = async (event) => {
-  const { id, type, bitmap, orientation } = event.data || {};
+  const { id, type, bitmap, orientation, activeCounts } = event.data || {};
   try {
     if (!bitmap) throw new Error('Thiếu dữ liệu ảnh');
     if (type === 'quality') {
@@ -707,7 +833,7 @@ self.onmessage = async (event) => {
       bitmap.close?.();
       self.postMessage({ id, type, result });
     } else if (type === 'scan') {
-      const result = await scanBitmap(bitmap, orientation);
+      const result = await scanBitmap(bitmap, orientation, activeCounts);
       bitmap.close?.();
       self.postMessage({ id, type, result });
     } else {
@@ -719,3 +845,6 @@ self.onmessage = async (event) => {
     self.postMessage({ id, type, error: error?.message || String(error) });
   }
 };
+
+// Pure helpers are exposed for deterministic automated tests only.
+self.__OMR_TEST__ = { readShortAnswer, p3ColumnOverlayMode, normalizeActiveCounts, classifyDigitColumn, classifyShortControl };
