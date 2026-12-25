@@ -476,26 +476,80 @@ function classifyDigitColumn(scores) {
 }
 
 function classifyShortControl(scores) {
-  // Lower-strength, relative threshold for the one minus bubble / two comma
-  // bubbles. This is intentionally separate from the A-D and True/False rules.
-  const ranked = scores.map((score, i) => ({ ...score, i })).sort((a, b) => b.score - a.score);
-  const first = ranked[0] || { score: 0, i: -1 };
-  const second = ranked[1] || { score: 0, i: -1 };
+  // The minus and decimal bubbles are smaller/less heavily shaded in many
+  // phone photos than the digit bubbles. Use a dedicated, lower threshold.
+  // A clear relative winner is retained as RESIDUE (the answer is still
+  // decoded and scored, while the teacher gets an orange audit mark).
+  const ranked = scores.map((score, i) => ({ ...score, i }))
+    .sort((a, b) => b.score - a.score);
+  const first = ranked[0] || { score: 0, i: -1, mean: 0, coverage: 0 };
+  const second = ranked[1] || { score: 0, i: -1, mean: 0, coverage: 0 };
+  const hasInkEvidence = (item, minScore) =>
+    item.score >= minScore && (item.mean >= 0.045 || item.coverage >= 0.035);
+
+  // The minus control is a single optional bubble. Since there is no second
+  // alternative, require actual center ink; lighter but visible marks are
+  // decoded as RESIDUE instead of silently becoming a positive number.
   if (scores.length === 1) {
-    if (first.score >= 0.15) return { selected: 0, candidate: 0, status: 'MARKED', top: first.score, second: 0, margin: first.score };
-    if (first.score >= 0.085) return { selected: 0, candidate: 0, status: 'RESIDUE', top: first.score, second: 0, margin: first.score };
-    if (first.score >= 0.055) return { selected: null, candidate: 0, status: 'UNCERTAIN', top: first.score, second: 0, margin: first.score };
-    return { selected: null, candidate: null, status: 'EMPTY', top: first.score, second: 0, margin: first.score };
+    if (hasInkEvidence(first, 0.115) && (first.mean >= 0.075 || first.coverage >= 0.075)) {
+      return { selected: 0, candidate: 0, status: 'MARKED', top: first.score,
+        second: 0, margin: first.score, baseline: 0, contrast: first.score };
+    }
+    if (hasInkEvidence(first, 0.065)) {
+      return { selected: 0, candidate: 0, status: 'RESIDUE', top: first.score,
+        second: 0, margin: first.score, baseline: 0, contrast: first.score };
+    }
+    if (hasInkEvidence(first, 0.035)) {
+      return { selected: null, candidate: 0, status: 'UNCERTAIN', top: first.score,
+        second: 0, margin: first.score, baseline: 0, contrast: first.score };
+    }
+    return { selected: null, candidate: null, status: 'EMPTY', top: first.score,
+      second: 0, margin: first.score, baseline: 0, contrast: first.score };
   }
-  const baseline = scores.length === 2 ? Math.min(...scores.map(s => s.score)) : median(scores.map(s => s.score));
+
+  // The two comma bubbles encode “comma after digit 1” and “comma after
+  // digit 2”. Compare them directly. The previous 0.14 absolute / 0.07
+  // margin threshold missed light pencil marks and caused e.g. 7,5 -> 75.
+  const baseline = Math.min(...scores.map(s => s.score));
   const contrast = first.score - baseline;
   const margin = first.score - second.score;
-  let selected = null, status = 'EMPTY';
-  if (first.score >= 0.21 && second.score >= 0.15 && margin < 0.07) status = 'DOUBLE';
-  else if (first.score >= 0.14 && contrast >= 0.07 && margin >= 0.045) {
-    selected = first.i; status = second.score >= 0.085 ? 'RESIDUE' : 'MARKED';
-  } else if (first.score >= 0.07 && contrast >= 0.04) status = 'UNCERTAIN';
-  return { selected, candidate: first.score >= 0.07 && contrast >= 0.04 ? first.i : null, status, top: first.score, second: second.score, margin, baseline, contrast };
+  const firstHasInk = hasInkEvidence(first, 0.065);
+
+  // If both comma bubbles contain substantial ink, it is a double response
+  // even when one is darker. Do not let a 0.05–0.08 score gap hide a second
+  // clearly filled bubble.
+  if (first.score >= 0.19 && second.score >= 0.13) {
+    return { selected: null, candidate: first.i, status: 'DOUBLE', top: first.score,
+      second: second.score, margin, baseline, contrast };
+  }
+  if (first.score >= 0.19 && second.score >= 0.15 && margin < 0.075) {
+    return { selected: null, candidate: first.i, status: 'DOUBLE', top: first.score,
+      second: second.score, margin, baseline, contrast };
+  }
+  // Two similarly shaded lighter comma bubbles must not be mistaken for
+  // “no comma”. Strong evidence is DOUBLE; faint evidence is UNCERTAIN.
+  if (firstHasInk && hasInkEvidence(second, 0.055) && margin < 0.035) {
+    return { selected: null, candidate: first.i,
+      status: first.score >= 0.12 ? 'DOUBLE' : 'UNCERTAIN', top: first.score,
+      second: second.score, margin, baseline, contrast };
+  }
+  if (firstHasInk && contrast >= 0.065 && margin >= 0.055) {
+    return { selected: first.i, candidate: first.i,
+      status: second.score >= 0.085 ? 'RESIDUE' : 'MARKED', top: first.score,
+      second: second.score, margin, baseline, contrast };
+  }
+  // A distinct medium/light fill still selects the correct comma position;
+  // RESIDUE keeps the result reviewable without dropping the punctuation.
+  if (firstHasInk && contrast >= 0.025 && margin >= 0.025) {
+    return { selected: first.i, candidate: first.i, status: 'RESIDUE', top: first.score,
+      second: second.score, margin, baseline, contrast };
+  }
+  if (hasInkEvidence(first, 0.035) && contrast >= 0.012 && margin >= 0.012) {
+    return { selected: null, candidate: first.i, status: 'UNCERTAIN', top: first.score,
+      second: second.score, margin, baseline, contrast };
+  }
+  return { selected: null, candidate: null, status: 'EMPTY', top: first.score,
+    second: second.score, margin, baseline, contrast };
 }
 
 function readDigitColumns(gray, w, h, xs, ys, offsets, zone = 'id', classifier = classifyChoice) {
@@ -588,7 +642,8 @@ function readShortAnswer(gray, w, h, xs, ys, offsets) {
     digitConfidenceByColumn: digitColumns.map(d => Number((d.confidence || 0).toFixed(3))),
     digitScoreByColumn: digitColumns.map(d => Number((d.top || 0).toFixed(3))),
     signSelected: sign.selected != null, signStatus: sign.status, signCandidate: sign.candidate,
-    decimalSelected: decimal.selected, decimalCandidate: decimal.candidate, decimalPosition, decimalStatus: decimal.status
+    decimalSelected: decimal.selected, decimalCandidate: decimal.candidate, decimalPosition, decimalStatus: decimal.status,
+    signScore: Number((sign.top || 0).toFixed(3)), decimalScores: decimal.bubbles.map(b => Number((b.score || 0).toFixed(3)))
   };
 }
 
