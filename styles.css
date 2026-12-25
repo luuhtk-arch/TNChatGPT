@@ -476,3 +476,11 @@
   body:not(.camera-live) .overlay-legend{font-size:13px;}
   body:not(.camera-live) .help-card ol{font-size:14px;}
 }
+
+/* V1.4: one mutually exclusive grouping field (room OR class). */
+.scan-context-row input[type="hidden"]{display:none!important;}
+.scan-context-row select{display:block;width:100%;margin-top:5px;height:38px;padding:0 10px;border:1px solid #d8e3dd;border-radius:8px;background:#fff;color:#173d33;font:inherit;font-size:14px;min-width:0;}
+.scan-group-row{grid-template-columns:minmax(115px,.8fr) minmax(160px,1.2fr) minmax(160px,1fr);}
+body.camera-live .scan-context-row select{height:33px;margin-top:3px;padding:0 9px;color:#fff;background:rgba(0,0,0,.38);border:1px solid rgba(255,255,255,.32);border-radius:8px;font-size:12px;backdrop-filter:blur(5px);}
+@media(max-width:900px){.scan-group-row{grid-template-columns:minmax(115px,.8fr) minmax(150px,1.2fr);}}
+@media(max-width:600px){.scan-group-row{grid-template-columns:minmax(105px,.8fr) minmax(135px,1.2fr);}.scan-context-row select{height:44px;font-size:16px;}}

@@ -1,17 +1,17 @@
 'use strict';
 
 const PRESETS = {
-  'Toán': { p1: 12, p2: 4, p3: 6, p1Point: 0.25, p2Point: 1, p3Point: 0.5, reviewThreshold: 2, minutes: 90 },
-  'Vật lí': { p1: 18, p2: 4, p3: 6, p1Point: 0.25, p2Point: 1, p3Point: 0.25, reviewThreshold: 2, minutes: 50 },
-  'Hóa học': { p1: 18, p2: 4, p3: 6, p1Point: 0.25, p2Point: 1, p3Point: 0.25, reviewThreshold: 2, minutes: 50 },
-  'Sinh học': { p1: 18, p2: 4, p3: 6, p1Point: 0.25, p2Point: 1, p3Point: 0.25, reviewThreshold: 2, minutes: 50 },
-  'Địa lí': { p1: 18, p2: 4, p3: 6, p1Point: 0.25, p2Point: 1, p3Point: 0.25, reviewThreshold: 2, minutes: 50 },
-  'Lịch sử': { p1: 24, p2: 4, p3: 0, p1Point: 0.25, p2Point: 1, p3Point: 0.25, reviewThreshold: 2, minutes: 50 },
-  'Giáo dục kinh tế - pháp luật': { p1: 24, p2: 4, p3: 0, p1Point: 0.25, p2Point: 1, p3Point: 0.25, reviewThreshold: 2, minutes: 50 },
-  'Tin học': { p1: 24, p2: 6, p3: 0, p1Point: 0.25, p2Point: 1, p3Point: 0.25, reviewThreshold: 2, minutes: 50 },
-  'Công nghệ công nghiệp': { p1: 24, p2: 4, p3: 0, p1Point: 0.25, p2Point: 1, p3Point: 0.25, reviewThreshold: 2, minutes: 50 },
-  'Công nghệ nông nghiệp': { p1: 24, p2: 4, p3: 0, p1Point: 0.25, p2Point: 1, p3Point: 0.25, reviewThreshold: 2, minutes: 50 },
-  'Ngoại ngữ': { p1: 40, p2: 0, p3: 0, p1Point: 0.25, p2Point: 1, p3Point: 0.25, reviewThreshold: 2, minutes: 50 }
+  'Toán': { p1: 12, p2: 4, p3: 6, p1Point: 0.25, p2Point: 1, p3Point: 0.5, minutes: 90 },
+  'Vật lí': { p1: 18, p2: 4, p3: 6, p1Point: 0.25, p2Point: 1, p3Point: 0.25, minutes: 50 },
+  'Hóa học': { p1: 18, p2: 4, p3: 6, p1Point: 0.25, p2Point: 1, p3Point: 0.25, minutes: 50 },
+  'Sinh học': { p1: 18, p2: 4, p3: 6, p1Point: 0.25, p2Point: 1, p3Point: 0.25, minutes: 50 },
+  'Địa lí': { p1: 18, p2: 4, p3: 6, p1Point: 0.25, p2Point: 1, p3Point: 0.25, minutes: 50 },
+  'Lịch sử': { p1: 24, p2: 4, p3: 0, p1Point: 0.25, p2Point: 1, p3Point: 0.25, minutes: 50 },
+  'Giáo dục kinh tế - pháp luật': { p1: 24, p2: 4, p3: 0, p1Point: 0.25, p2Point: 1, p3Point: 0.25, minutes: 50 },
+  'Tin học': { p1: 24, p2: 6, p3: 0, p1Point: 0.25, p2Point: 1, p3Point: 0.25, minutes: 50 },
+  'Công nghệ công nghiệp': { p1: 24, p2: 4, p3: 0, p1Point: 0.25, p2Point: 1, p3Point: 0.25, minutes: 50 },
+  'Công nghệ nông nghiệp': { p1: 24, p2: 4, p3: 0, p1Point: 0.25, p2Point: 1, p3Point: 0.25, minutes: 50 },
+  'Ngoại ngữ': { p1: 40, p2: 0, p3: 0, p1Point: 0.25, p2Point: 1, p3Point: 0.25, minutes: 50 }
 };
 const STORE_KEY = 'omr_teacher_app_v1';
 const DB_NAME = 'omr_teacher_images_v1';
@@ -30,7 +30,8 @@ const emptyKey = () => ({ p1: Array(40).fill(''), p2: Array.from({ length: 8 }, 
 let config = defaultConfig();
 let answerKeys = { '0001': emptyKey() };
 let rosterSbd = [];
-let scanContext = { room: '', className: '' };
+let scanContext = { room: '', className: '', mode: 'room' };
+let scanGroupMode = 'room';
 let activeCode = '0001';
 let keyTab = 'p1';
 let records = [];
@@ -78,14 +79,14 @@ function normalizeSessionObject(session) {
   const subject = session.subject || session.config?.subject || 'Toán';
   const base = PRESETS[subject] ? clone(PRESETS[subject]) : {
     subject: 'Môn khác', p1: 40, p2: 0, p3: 0,
-    p1Point: 0.25, p2Point: 1, p3Point: 0.25, reviewThreshold: 2, minutes: 50, custom: true
+    p1Point: 0.25, p2Point: 1, p3Point: 0.25, minutes: 50, custom: true
   };
   const cfg = { ...base, ...(session.config || {}), subject };
   cfg.custom = subject === 'Môn khác' || !!cfg.custom;
   cfg.p1Point = Number.isFinite(Number(cfg.p1Point)) ? Number(cfg.p1Point) : 0.25;
   cfg.p2Point = Number.isFinite(Number(cfg.p2Point)) ? Number(cfg.p2Point) : 1;
   cfg.p3Point = Number.isFinite(Number(cfg.p3Point)) ? Number(cfg.p3Point) : 0.25;
-  cfg.reviewThreshold = Number.isFinite(Number(cfg.reviewThreshold)) ? Number(cfg.reviewThreshold) : 2;
+  delete cfg.reviewThreshold; // V1.4 no longer uses low-score review status.
   return {
     id: session.id || makeSessionId(), name: session.name || `Phiên ${subject}`,
     subject, config: cfg,
@@ -143,7 +144,7 @@ function loadState() {
       if (saved.answerKeys && typeof saved.answerKeys === 'object') answerKeys = saved.answerKeys;
       rosterSbd = Array.isArray(saved.rosterSbd) ? saved.rosterSbd.filter(x => /^[0-9]{8}$/.test(String(x))) : [];
       if (saved.scanContext && typeof saved.scanContext === 'object') scanContext = {
-        room: String(saved.scanContext.room || ''), className: String(saved.scanContext.className || '')
+        room: String(saved.scanContext.room || ''), className: String(saved.scanContext.className || ''), mode: saved.scanContext.mode === 'class' ? 'class' : (saved.scanContext.mode === 'room' ? 'room' : (saved.scanContext.className ? 'class' : 'room'))
       };
       if (!Object.keys(answerKeys).length) answerKeys = { '0001': emptyKey() };
       activeCode = answerKeys[saved.activeCode] ? saved.activeCode : Object.keys(answerKeys)[0];
@@ -152,7 +153,7 @@ function loadState() {
       records = records.map(r => ({ ...r, sessionId: activeSessionId, subject: r.subject || config.subject }));
     }
     if (saved.scanContext && typeof saved.scanContext === 'object') scanContext = {
-      room: String(saved.scanContext.room || ''), className: String(saved.scanContext.className || '')
+      room: String(saved.scanContext.room || ''), className: String(saved.scanContext.className || ''), mode: saved.scanContext.mode === 'class' ? 'class' : (saved.scanContext.mode === 'room' ? 'room' : (saved.scanContext.className ? 'class' : 'room'))
     };
     persistActiveSession();
   } catch (err) {
@@ -211,7 +212,7 @@ function createNewSession() {
     nextConfig = {
       subject: 'Môn khác', custom: true, p1: n('newCountP1'), p2: n('newCountP2'), p3: n('newCountP3'),
       p1Point: point('newP1Point'), p2Point: point('newP2Point'), p3Point: point('newP3Point'),
-      reviewThreshold: Number(config.reviewThreshold ?? 2), minutes: 50
+      minutes: 50
     };
   } else {
     nextConfig = { subject, custom: false, ...clone(PRESETS[subject]) };
@@ -376,7 +377,6 @@ function renderConfig() {
   $('countP1').value = config.p1;
   $('countP2').value = config.p2;
   $('countP3').value = config.p3;
-  $('reviewThreshold').value = Number(config.reviewThreshold ?? 2);
   $('subjectSummary').innerHTML = `<b>${escapeHtml(config.subject)}</b> · ${config.minutes || 50} phút<br><small>Phần I: ${config.p1} câu · Phần II: ${config.p2} câu · Phần III: ${config.p3} câu. Cấu hình này được khóa theo phiên.</small>`;
   $('scoringNote').textContent = config.subject === 'Tin học'
     ? 'Tin học: Phần II chỉ tính 2 câu chung và 2 câu theo một định hướng.'
@@ -385,11 +385,6 @@ function renderConfig() {
   renderSessionSelect();
 }
 
-function updateReviewThreshold() {
-  config.reviewThreshold = Math.max(0, Math.min(10, Number($('reviewThreshold').value) || 0));
-  recalculateAll();
-  saveState();
-}
 
 function updateKeyCodeSelect() {
   if (!answerKeys[activeCode]) ensureKey(activeCode);
@@ -612,6 +607,34 @@ function importMatrixRows(matrix, imported) {
   return recognized;
 }
 
+function setScanGroupMode(mode, preserveValue = false) {
+  const nextMode = mode === 'class' ? 'class' : 'room';
+  const value = preserveValue ? String($('scanGroupValue')?.value || '').trim() : '';
+  scanGroupMode = nextMode;
+  scanContext = { room: '', className: '', mode: nextMode };
+  if (nextMode === 'room') scanContext.room = value;
+  else scanContext.className = value;
+  if ($('scanGroupMode')) $('scanGroupMode').value = nextMode;
+  if ($('scanGroupLabel')) {
+    $('scanGroupLabel').childNodes[0].textContent = nextMode === 'room' ? 'Số phòng' : 'Tên lớp';
+  }
+  if ($('scanGroupValue')) $('scanGroupValue').placeholder = nextMode === 'room' ? 'VD: 101 hoặc P.01' : 'VD: 12A1';
+  $('scanRoom').value = scanContext.room;
+  $('scanClass').value = scanContext.className;
+  if ($('scanGroupValue') && !preserveValue) $('scanGroupValue').value = '';
+  saveState();
+}
+
+function updateScanGroupValue() {
+  const value = String($('scanGroupValue')?.value || '').trim();
+  scanContext = { room: '', className: '', mode: scanGroupMode };
+  if (scanGroupMode === 'room') scanContext.room = value;
+  else scanContext.className = value;
+  $('scanRoom').value = scanContext.room;
+  $('scanClass').value = scanContext.className;
+  saveState();
+}
+
 function normalizeSbd(value) {
   const digits = String(value ?? '').trim().replace(/\D/g, '');
   return digits.length > 0 && digits.length <= 8 ? digits.padStart(8, '0') : '';
@@ -725,6 +748,74 @@ function parseDecimal(value) {
   return Number.isFinite(number) ? number : null;
 }
 
+function buildSheetSignature(record) {
+  const cfg = getRecordConfig(record);
+  const sbd = String(record.sbd || '').trim();
+  const code = String(record.examCode || '').trim();
+  if (!/^[0-9]{8}$/.test(sbd) || !/^[0-9]{4}$/.test(code)) return '';
+  const p1 = (record.p1 || []).slice(0, cfg.p1).map(v => v == null ? '' : String(v).toUpperCase());
+  const p2 = (record.p2 || []).slice(0, cfg.p2).map(row => (row || []).slice(0, 4).map(v => v === true ? 'T' : v === false ? 'F' : ''));
+  const p3 = (record.p3 || []).slice(0, cfg.p3).map(v => String(v ?? '').trim().replace(/[−–—﹣]/g, '-').replace(/[٫]/g, ','));
+  const responseCount = p1.filter(Boolean).length
+    + p2.reduce((sum, row) => sum + row.filter(Boolean).length, 0)
+    + p3.filter(Boolean).length;
+  if (responseCount < 1) return '';
+  return JSON.stringify([record.subject || cfg.subject, sbd, code, p1, p2, p3]);
+}
+
+function applyIdentityReviewStatus(record, warnings, sessionRoster, codeProblem) {
+  const sbd = String(record.sbd || '').trim();
+  const validSbd = /^[0-9]{8}$/.test(sbd);
+  const wrongSbd = !validSbd || (sessionRoster.length > 0 && !sessionRoster.includes(sbd));
+  const duplicateSbd = validSbd && records.some(r => r.id !== record.id && r.sessionId === record.sessionId && String(r.sbd || '') === sbd);
+  const duplicateSheet = (!!record.originalHash && records.some(r => r.id !== record.id && r.originalHash && r.originalHash === record.originalHash))
+    || (!!record.sheetSignature && records.some(r => r.id !== record.id && r.sessionId === record.sessionId && r.sheetSignature && r.sheetSignature === record.sheetSignature));
+
+  if (!validSbd) addWarningUnique(warnings, 'Số báo danh sai định dạng hoặc chưa đọc đủ 8 chữ số.');
+  else if (sessionRoster.length && !sessionRoster.includes(sbd)) addWarningUnique(warnings, 'Số báo danh không có trong danh sách thí sinh của phiên.');
+  if (duplicateSheet) addWarningUnique(warnings, 'Trùng phiếu: ảnh gốc hoặc nội dung trả lời trùng với một phiếu đã chấm.');
+  if (duplicateSbd) addWarningUnique(warnings, 'Trùng số báo danh với một phiếu khác trong phiên.');
+
+  const reasons = [];
+  if (codeProblem) reasons.push('wrong-code');
+  if (wrongSbd) reasons.push('wrong-sbd');
+  if (duplicateSheet) reasons.push('duplicate-sheet');
+  if (duplicateSbd) reasons.push('duplicate-sbd');
+  record.reviewReasons = reasons;
+  record.needsReview = reasons.length > 0;
+  record.reviewReason = reasons[0] || '';
+  return { wrongSbd, duplicateSheet, duplicateSbd };
+}
+
+function reviewStatusLabel(record) {
+  const labels = {
+    'wrong-code': 'Sai mã đề',
+    'wrong-sbd': 'Sai SBD',
+    'duplicate-sheet': 'Trùng phiếu',
+    'duplicate-sbd': 'Trùng SBD'
+  };
+  const reasons = Array.isArray(record.reviewReasons) && record.reviewReasons.length
+    ? record.reviewReasons : (record.reviewReason ? [record.reviewReason] : []);
+  return reasons.map(reason => labels[reason]).filter(Boolean).join(' · ') || (record.score == null ? 'Chưa tính' : 'Đã chấm');
+}
+
+async function fingerprintBlob(blob) {
+  if (!blob) return '';
+  const buffer = await blob.arrayBuffer();
+  if (window.crypto?.subtle) {
+    const digest = await window.crypto.subtle.digest('SHA-256', buffer);
+    return [...new Uint8Array(digest)].map(x => x.toString(16).padStart(2, '0')).join('');
+  }
+  // Fallback for browsers without SubtleCrypto (e.g. non-secure local origins).
+  const bytes = new Uint8Array(buffer);
+  let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
+  for (let i = 0; i < bytes.length; i++) {
+    h1 = Math.imul(h1 ^ bytes[i], 0x01000193);
+    h2 = Math.imul(h2 ^ (bytes[i] + i), 0x85ebca6b);
+  }
+  return `fnv-${(h1 >>> 0).toString(16)}-${(h2 >>> 0).toString(16)}-${bytes.length}`;
+}
+
 function scoreRecord(record, addRuntimeWarnings = true) {
   const session = getRecordSession(record);
   const cfg = session?.config || config;
@@ -738,14 +829,14 @@ function scoreRecord(record, addRuntimeWarnings = true) {
   const code = /^[0-9]{4}$/.test(rawCode) ? rawCode : '';
   const key = code ? keys[code] : null;
   const codeProblem = !code || !key;
+  applyIdentityReviewStatus(record, warnings, sessionRoster, codeProblem);
 
   if (record.scanValid === false) {
     record.p1Score = record.p2Score = record.p3Score = null;
     record.score = null;
     addWarningUnique(warnings, 'Ảnh chưa được căn chỉnh/nhận dạng đầy đủ; chưa tính điểm tự động.');
     record.warnings = warnings;
-    record.needsReview = codeProblem;
-    record.reviewReason = codeProblem ? 'wrong-code' : '';
+    applyIdentityReviewStatus(record, warnings, sessionRoster, codeProblem);
     return record;
   }
   if (!code) {
@@ -753,8 +844,7 @@ function scoreRecord(record, addRuntimeWarnings = true) {
     record.score = null;
     addWarningUnique(warnings, 'Mã đề chưa đọc đủ đúng 4 chữ số; chưa tính điểm tự động.');
     record.warnings = warnings;
-    record.needsReview = true;
-    record.reviewReason = 'wrong-code';
+    applyIdentityReviewStatus(record, warnings, sessionRoster, true);
     return record;
   }
   if (!key) {
@@ -762,8 +852,7 @@ function scoreRecord(record, addRuntimeWarnings = true) {
     record.score = null;
     addWarningUnique(warnings, `Không có đáp án cho mã đề ${code} trong phiên làm việc này.`);
     record.warnings = warnings;
-    record.needsReview = true;
-    record.reviewReason = 'wrong-code';
+    applyIdentityReviewStatus(record, warnings, sessionRoster, true);
     return record;
   }
 
@@ -862,17 +951,8 @@ function scoreRecord(record, addRuntimeWarnings = true) {
   record.maxScore = round2(cfg.p1 * p1Point + p2ScoredQuestions.size * p2Point + cfg.p3 * p3Point);
   record.score = round2(p1Score + p2Score + p3Score);
 
-  if (!/^[0-9]{8}$/.test(String(record.sbd || ''))) addWarningUnique(warnings, 'Số báo danh chưa đủ đúng 8 chữ số hoặc còn ký tự chưa đọc rõ.');
-  if (record.sbd && !record.sbd.includes('?')) {
-    if (sessionRoster.length && !sessionRoster.includes(record.sbd)) addWarningUnique(warnings, 'Số báo danh không có trong danh sách thí sinh đã nạp.');
-    const duplicate = records.find(r => r.id !== record.id && r.sessionId === record.sessionId && r.sbd === record.sbd);
-    if (duplicate) addWarningUnique(warnings, 'Số báo danh bị trùng với một phiếu khác trong phiên chấm.');
-  }
-
-  const threshold = Number(cfg.reviewThreshold ?? 2);
-  const lowScore = Number.isFinite(record.score) && record.score < threshold;
-  record.needsReview = codeProblem || lowScore;
-  record.reviewReason = codeProblem ? 'wrong-code' : lowScore ? 'low-score' : '';
+  // Review status is identity-only: wrong exam code, wrong SBD, duplicate sheet or duplicate SBD.
+  applyIdentityReviewStatus(record, warnings, sessionRoster, codeProblem);
   record.warnings = warnings;
   return record;
 }
@@ -914,8 +994,9 @@ async function processPhoto(bitmap, originalBlob, filename, options = {}) {
       ? { room: previousRecord.room, className: previousRecord.className }
       : { room: $('scanRoom')?.value.trim() || '', className: $('scanClass')?.value.trim() || '' };
     const record = resultFromScan(scan, id, filename || 'phieu-tlt n.jpg', context);
-    const duplicate = records.find(r => r.id !== id && r.sessionId === activeSessionId && r.sbd && r.sbd === record.sbd && !record.sbd.includes('?'));
-    if (duplicate) addWarningUnique(record.warnings, 'Số báo danh trùng với phiếu đã chấm trong phiên này.');
+    record.originalHash = await fingerprintBlob(originalBlob);
+    record.sheetSignature = buildSheetSignature(record);
+    applyIdentityReviewStatus(record, record.warnings, getActiveSession()?.rosterSbd || rosterSbd, !/^\d{4}$/.test(String(record.examCode || '')) || !Object.prototype.hasOwnProperty.call(getActiveSession()?.answerKeys || answerKeys, normalizeCode(record.examCode)));
     const overlayBlob = scan.overlayBlob || scan.warpedBlob || originalBlob;
     await putImage(id, originalBlob, overlayBlob, scan.warpedBlob || null, filename || 'phieu.jpg');
     const previousIndex = records.findIndex(r => r.id === id);
@@ -925,7 +1006,7 @@ async function processPhoto(bitmap, originalBlob, filename, options = {}) {
     $('qualityStatus').classList.add('good');
     $('qualityStatus').innerHTML = '<span class="status-dot"></span><span>Đã chấm xong · nhấc phiếu để tiếp tục</span>';
     playBeep();
-    toast(record.score == null ? (record.needsReview ? `Đã lưu ảnh ${filename || ''}; kiểm tra mã đề.` : `Đã lưu ảnh ${filename || ''}; chưa đủ dữ liệu để tính điểm.`) : `Đã chấm ${record.sbd || 'chưa rõ SBD'} · ${record.score.toFixed(2)} điểm.`);
+    toast(record.score == null ? (record.needsReview ? `Đã lưu ảnh ${filename || ''}; kiểm tra thông tin phiếu.` : `Đã lưu ảnh ${filename || ''}; chưa đủ dữ liệu để tính điểm.`) : `Đã chấm ${record.sbd || 'chưa rõ SBD'} · ${record.score.toFixed(2)} điểm${record.needsReview ? ` · ${reviewStatusLabel(record)}` : ''}.`);
     return record;
   } catch (err) {
     console.error(err);
@@ -1241,8 +1322,8 @@ function updateResultsUI() {
     || normalizeText(r.subject || '').includes(search)
     || normalizeText(sessionName(r.sessionId)).includes(search));
   $('resultsBody').innerHTML = filtered.length ? filtered.map((r, index) => {
-    const state = r.needsReview ? (r.reviewReason === 'low-score' ? 'warn' : 'bad') : r.score == null ? 'pending' : 'ok';
-    const label = r.needsReview ? (r.reviewReason === 'low-score' ? 'Điểm thấp' : 'Sai mã đề') : r.score == null ? 'Chưa tính' : 'Đã chấm';
+    const state = r.needsReview ? 'bad' : r.score == null ? 'pending' : 'ok';
+    const label = reviewStatusLabel(r);
     const rcfg = getRecordConfig(r);
     const subject = r.subject || getRecordSession(r)?.subject || rcfg.subject;
     const p2Direction = subject === 'Tin học' && r.p2Direction ? `<small class="p2-direction">${escapeHtml(r.p2Direction)}</small>` : '';
@@ -1334,6 +1415,7 @@ function saveEditedRecord() {
   document.querySelectorAll('[data-edit-p3]').forEach(el => { record.p3[Number(el.dataset.editP3)] = el.value.trim(); });
   record.manualEdited = true;
   record.scanValid = true;
+  record.sheetSignature = buildSheetSignature(record);
   record.baseWarnings = (record.baseWarnings || []).filter(w => !/cần xác nhận lại|cần xác nhận Đúng\/Sai|cần xác nhận đáp án ngắn|Số báo danh|Mã đề|Phần I câu|Phần II câu|Phần III câu/.test(w));
   recalculateAll();
   getImage(record.id).then(item => item?.overlay && renderLastScan(record, item.overlay)).catch(() => {});
@@ -1346,7 +1428,7 @@ function workbookRows(sourceRecords = getScopedRecords()) {
     i + 1, sessionName(r.sessionId), r.subject || getRecordSession(r)?.subject || '', r.room || '', r.className || '', r.sbd || '', r.examCode || '',
     `${r.p1Correct ?? 0}/${r.p1Available ?? 0}`, r.p1Score ?? '', r.p2Score ?? '', r.p2Direction || '',
     `${r.p3Correct ?? 0}/${r.p3Available ?? 0}`, r.p3Score ?? '', r.score ?? '', r.maxScore ?? '',
-    r.needsReview ? (r.reviewReason === 'low-score' ? 'Diem thap' : 'Sai ma de') : 'Da cham', (r.warnings || []).join(' | ')
+    r.needsReview ? reviewStatusLabel(r) : (r.score == null ? 'Chua tinh' : 'Da cham'), (r.warnings || []).join(' | ')
   ]));
   const maxP1 = Math.max(0, ...sourceRecords.map(r => getRecordConfig(r).p1));
   const maxP2 = Math.max(0, ...sourceRecords.map(r => getRecordConfig(r).p2));
@@ -1459,7 +1541,6 @@ function wireEvents() {
   $('sessionSelect').addEventListener('change', () => switchSession($('sessionSelect').value));
   $('newSessionSubjectSelect').addEventListener('change', renderNewSessionFields);
   $('createSessionBtn').addEventListener('click', createNewSession);
-  $('reviewThreshold').addEventListener('change', updateReviewThreshold);
   $('keyCodeSelect').addEventListener('change', () => changeKeyCode($('keyCodeSelect').value));
   $('addCodeBtn').addEventListener('click', addExamCode);
   $('removeCodeBtn').addEventListener('click', removeExamCode);
@@ -1480,8 +1561,8 @@ function wireEvents() {
       toast('Đã tắt tự động chấm. Hãy nhấn “Chụp và chấm” khi phiếu đã vào khung.');
     }
   });
-  $('scanRoom').addEventListener('input', () => { scanContext.room = $('scanRoom').value; saveState(); });
-  $('scanClass').addEventListener('input', () => { scanContext.className = $('scanClass').value; saveState(); });
+  $('scanGroupMode').addEventListener('change', () => setScanGroupMode($('scanGroupMode').value, false));
+  $('scanGroupValue').addEventListener('input', updateScanGroupValue);
   $('imageFiles').addEventListener('change', e => { if (e.target.files.length) processImageFiles(e.target.files); e.target.value = ''; });
   $('batchFiles').addEventListener('change', e => { if (e.target.files.length) processImageFiles(e.target.files); e.target.value = ''; });
   $('rescoreFiles').addEventListener('change', e => { if (e.target.files.length) processImageFiles(e.target.files, true); e.target.value = ''; });
@@ -1505,8 +1586,12 @@ function wireEvents() {
 
 async function initialize() {
   loadState();
+  scanGroupMode = scanContext.mode === 'class' ? 'class' : 'room';
+  $('scanGroupMode').value = scanGroupMode;
+  $('scanGroupValue').value = scanGroupMode === 'room' ? (scanContext.room || '') : (scanContext.className || '');
   $('scanRoom').value = scanContext.room || '';
   $('scanClass').value = scanContext.className || '';
+  setScanGroupMode(scanGroupMode, true);
   fillSubjectSelect();
   renderSessionSelect();
   updateKeyCodeSelect();

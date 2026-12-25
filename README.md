@@ -1,3 +1,48 @@
+# TVL-OMR – Phiên bản V1.4
+
+## Thay đổi trong V1.4
+
+### 1. Đổi tên ứng dụng
+- Tên ứng dụng hiển thị là **TVL-OMR**; nhãn phiên bản hiện tại là **V1.4**.
+
+### 2. Quy tắc trạng thái cảnh báo
+Trạng thái **Cần rà soát** chỉ được bật trong bốn trường hợp:
+- **Sai mã đề:** mã đề không đọc đủ 4 chữ số hoặc không có đáp án tương ứng trong phiên.
+- **Sai SBD:** SBD không đủ đúng 8 chữ số, không đọc được hoặc không nằm trong danh sách SBD đã nạp.
+- **Trùng phiếu:** ảnh gốc có dấu vân tay SHA-256 trùng hoặc cùng SBD + mã đề + nội dung đáp án đã nhận diện trùng với phiếu đã lưu.
+- **Trùng SBD:** một SBD hợp lệ xuất hiện trên nhiều phiếu trong cùng phiên làm việc.
+
+Điểm thấp, chất lượng ảnh, câu chưa nhận dạng, vết tẩy hoặc thiếu đáp án chuẩn có thể vẫn xuất hiện trong phần ghi chú nhưng **không tự chuyển trạng thái thành Cần rà soát**.
+
+Ghi chú về trùng phiếu: phát hiện bằng ảnh gốc giống hệt nhau hoặc bằng chữ ký nội dung gồm môn, SBD, mã đề và toàn bộ đáp án đã đọc trong cùng phiên làm việc. Hai lần chụp cùng tờ giấy có thể có ảnh gốc khác nhau nhưng vẫn được nhận diện trùng nếu nội dung OCR/OMR giống nhau.
+
+### 3. Chấm theo phòng hoặc theo lớp
+- Ở bước Chấm bài, chỉ chọn một chế độ: **Phòng thi** hoặc **Lớp**.
+- Chỉ có một ô nhập tương ứng với chế độ đang chọn; dữ liệu mới không đồng thời gắn cả phòng và lớp.
+- Khi đổi chế độ, ô nhập cũ được xóa để tránh một phiếu bị gắn nhầm hai nhóm.
+- Dữ liệu cũ có cả phòng và lớp vẫn được giữ nguyên để tra cứu.
+
+### 4. Lọc kết quả
+- Mục Kết quả tiếp tục cho phép lọc độc lập theo phiên làm việc, môn thi, phòng thi hoặc lớp.
+- Xuất Excel và xuất bộ ảnh sử dụng đúng phạm vi lọc hiện tại.
+
+## Cài đặt
+1. Giải nén toàn bộ thư mục.
+2. Trên Windows, chạy `CHAY_APP_WINDOWS.bat`.
+3. Mở `http://localhost:8000`.
+4. Tạo/chọn phiên, nhập đáp án; tại bước chấm chọn **Phòng thi** hoặc **Lớp** rồi nhập một giá trị.
+5. Ở mục Kết quả, lọc theo phiên/môn/phòng/lớp rồi xuất Excel hoặc ảnh.
+
+## Kiểm tra V1.4
+- Kiểm tra cú pháp JavaScript cho app và worker.
+- Kiểm tra logic 4 điều kiện trạng thái và xác nhận điểm thấp không tự tạo trạng thái rà soát.
+- Kiểm tra dấu vân tay ảnh trùng và trùng SBD theo phiên.
+- Kiểm tra dữ liệu phân nhóm chỉ có phòng hoặc lớp cho phiếu mới; dữ liệu cũ được giữ nguyên.
+- Kiểm tra các ID HTML, CSS, gói ZIP và khởi tạo giao diện.
+- Chưa kiểm thử thực tế trên nhiều thiết bị/camera và chưa thay thế đối soát phiếu thật trước khi chốt điểm.
+
+---
+
 # OMR Chấm phiếu – Phiên bản V1.3
 
 ## Điểm mới trong V1.3

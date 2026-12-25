@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#123b34">
   <meta name="description" content="Ứng dụng chấm phiếu trắc nghiệm bằng camera, hỗ trợ hiệu chỉnh phiếu TLTN 2025.">
-  <title>OMR Chấm phiếu V1.3</title>
+  <title>TVL-OMR · V1.4</title>
   <link rel="stylesheet" href="styles.css">
   <script defer src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
@@ -13,9 +13,9 @@
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="#" aria-label="OMR Chấm phiếu">
-      <span class="brand-mark">O</span>
-      <span><b>OMR CHẤM PHIẾU <i class="version-badge">V1.3</i></b><small>TRỢ LÝ CHẤM TRẮC NGHIỆM</small></span>
+    <a class="brand" href="#" aria-label="TVL-OMR">
+      <span class="brand-mark">T</span>
+      <span><b>TVL-OMR <i class="version-badge">V1.4</i></b><small>TRỢ LÝ CHẤM TRẮC NGHIỆM</small></span>
     </a>
     <div class="topbar-right">
       <span class="privacy-pill"><i></i> Xử lý tại thiết bị</span>
@@ -82,8 +82,7 @@
               </div>
               <div class="scoring-note" id="scoringNote"></div>
             </div>
-            <label class="review-threshold-field">Điểm thấp bất thường · cần rà soát dưới<input id="reviewThreshold" type="number" min="0" max="10" step="0.25" class="control"></label>
-          </div>
+              </div>
           <details class="roster-details">
             <summary>Đối chiếu danh sách SBD <small>(không bắt buộc)</small></summary>
             <div class="roster-content">
@@ -133,10 +132,11 @@
       <div class="camera-grid">
         <div class="panel camera-panel">
           <div class="camera-head"><div><b>Camera chấm bài</b><small id="cameraSubline">Chưa kết nối camera</small></div><div class="camera-head-actions"><label class="switch-label"><input id="autoMode" type="checkbox" checked><span class="switch"></span><b>Tự động chấm</b></label><button id="startCameraBtn" class="button button-primary" type="button">Mở camera</button></div></div>
-          <div class="scan-context-row">
-            <label>Phòng / Số phòng<input id="scanRoom" class="control" type="text" maxlength="40" placeholder="VD: 101 hoặc P.01"></label>
-            <label>Lớp<input id="scanClass" class="control" type="text" maxlength="40" placeholder="VD: 12A1"></label>
-            <small>Thông tin này được gắn vào các phiếu chấm tiếp theo.</small>
+          <div class="scan-context-row scan-group-row">
+            <label>Chấm theo<select id="scanGroupMode" class="control"><option value="room">Phòng thi</option><option value="class">Lớp</option></select></label>
+            <label id="scanGroupLabel">Số phòng<input id="scanGroupValue" class="control" type="text" maxlength="40" placeholder="VD: 101 hoặc P.01"></label>
+            <input id="scanRoom" type="hidden"><input id="scanClass" type="hidden">
+            <small>Phiếu chỉ được gắn theo một nhóm: phòng hoặc lớp.</small>
           </div>
           <div class="camera-stage" id="cameraStage">
             <video id="cameraVideo" playsinline muted></video>
@@ -172,7 +172,7 @@
 
     <section id="step3" class="step-panel">
       <div class="section-heading">
-        <div><div class="eyebrow">BƯỚC 3 / KẾT QUẢ</div><h2>Bảng điểm và cảnh báo</h2><p>Những trường hợp nghi ngờ được đánh dấu để giáo viên rà soát trước khi chốt điểm.</p></div>
+        <div><div class="eyebrow">BƯỚC 3 / KẾT QUẢ</div><h2>Bảng điểm và cảnh báo</h2><p>Chỉ cảnh báo sai mã đề, sai SBD, trùng phiếu hoặc trùng SBD.</p></div>
         <span class="result-count" id="resultCountTag">0 phiếu</span>
       </div>
       <div class="result-summary-grid">
@@ -200,6 +200,6 @@
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <div class="help-modal" id="helpModal" aria-hidden="true"><div class="help-card"><button id="closeHelpBtn" class="icon-btn" type="button">×</button><div class="eyebrow">HƯỚNG DẪN NHANH</div><h3>Quy trình chấm phiếu</h3><ol><li>Chọn môn, số câu và nhập đáp án theo từng mã đề hoặc nạp file Excel.</li><li>Nhập phòng/lớp (nếu cần), giữ điện thoại và phiếu theo chiều dọc, mở camera và canh các ô vuông đen ngoài phiếu vào 4 ô viền trong suốt. Ô nào khớp sẽ chuyển xanh lá chuối. App dùng trực tiếp hướng hình ảnh do điện thoại cung cấp, không xoay hoặc ép hướng.</li><li>Khi khớp ít nhất 3/4 góc, đủ mốc và ảnh rõ, app tự chấm nếu bật “Tự động”. Có thể tắt để chụp thủ công. Sau khi chấm, app phát âm báo và chờ phiếu kế tiếp.</li><li>Kiểm tra các cảnh báo màu cam/đỏ; nhấn vào dòng kết quả để sửa SBD, mã đề hoặc câu trả lời.</li><li>Xuất Excel và bộ ảnh gốc/ảnh đã chấm để lưu trữ, đối soát.</li></ol><p class="help-foot">Ảnh và đáp án được xử lý trong trình duyệt. Không gửi ảnh lên máy chủ của ứng dụng.</p></div></div>
+  <div class="help-modal" id="helpModal" aria-hidden="true"><div class="help-card"><button id="closeHelpBtn" class="icon-btn" type="button">×</button><div class="eyebrow">HƯỚNG DẪN NHANH</div><h3>Quy trình chấm phiếu</h3><ol><li>Chọn môn, số câu và nhập đáp án theo từng mã đề hoặc nạp file Excel.</li><li>Chọn một cách phân loại: Phòng thi hoặc Lớp; nhập tên phòng/lớp, giữ điện thoại và phiếu theo chiều dọc, mở camera và canh các ô vuông đen ngoài phiếu vào 4 ô viền trong suốt. Ô nào khớp sẽ chuyển xanh lá chuối. App dùng trực tiếp hướng hình ảnh do điện thoại cung cấp, không xoay hoặc ép hướng.</li><li>Khi khớp ít nhất 3/4 góc, đủ mốc và ảnh rõ, app tự chấm nếu bật “Tự động”. Có thể tắt để chụp thủ công. Sau khi chấm, app phát âm báo và chờ phiếu kế tiếp.</li><li>Kiểm tra các cảnh báo màu cam/đỏ; nhấn vào dòng kết quả để sửa SBD, mã đề hoặc câu trả lời.</li><li>Xuất Excel và bộ ảnh gốc/ảnh đã chấm để lưu trữ, đối soát.</li></ol><p class="help-foot">Ảnh và đáp án được xử lý trong trình duyệt. Không gửi ảnh lên máy chủ của ứng dụng.</p></div></div>
 </body>
 </html>
