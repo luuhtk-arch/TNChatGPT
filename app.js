@@ -857,6 +857,7 @@ async function startCamera() {
       await new Promise(resolve => cameraVideo.addEventListener('loadedmetadata', resolve, { once: true }));
     }
     cameraVideo.style.objectFit = 'contain';
+    document.body.classList.add('camera-live');
     layoutCameraGuide();
     $('startCameraBtn').disabled = true; $('stopCameraBtn').disabled = false; $('captureBtn').disabled = true;
     const feedWidth = cameraVideo.videoWidth;
@@ -906,6 +907,7 @@ function stopCamera() {
   clearTimeout(qualityTimer);
   if (cameraStream) cameraStream.getTracks().forEach(t => t.stop());
   cameraStream = null;
+  document.body.classList.remove('camera-live');
   $('cameraVideo').srcObject = null;
   $('startCameraBtn').disabled = false; $('stopCameraBtn').disabled = true; $('captureBtn').disabled = true;
   $('cameraSubline').textContent = 'Chưa kết nối camera';

@@ -42,3 +42,74 @@
 .p3-audit{display:block;margin-top:4px;min-height:26px;color:#87948d;font-size:8px;line-height:1.35;font-weight:600}.p3-count-note{display:block;margin-top:3px;color:#8a9690;font-size:8px;line-height:1.25}
 .last-p3-audit{display:block;margin:6px 0 2px;color:#677a70;font-size:9px;line-height:1.5;overflow-wrap:anywhere}
 .last-p3-audit b{color:#29483d}
+
+
+/* Mobile live camera: immersive, portrait, edge-to-edge preview like the native camera app. */
+@media(max-width:700px){
+  body.camera-live{background:#050807;overflow:hidden;}
+  body.camera-live .topbar,
+  body.camera-live .shell>.intro-row,
+  body.camera-live .shell>.step-nav,
+  body.camera-live #step2>.section-heading,
+  body.camera-live .scan-side,
+  body.camera-live .batch-panel,
+  body.camera-live #step2>.bottom-actions{display:none!important;}
+  body.camera-live .shell{width:100%;max-width:none;margin:0;padding:0;}
+  body.camera-live #step2{display:block;position:static;margin:0;padding:0;}
+  body.camera-live .camera-grid{display:block;margin:0;padding:0;}
+  body.camera-live .camera-panel{
+    position:fixed;inset:0;width:100vw;height:100dvh;max-width:none;
+    margin:0;padding:0;border:0;border-radius:0;background:#050807;
+    box-shadow:none;overflow:hidden;z-index:70;
+  }
+  body.camera-live .camera-head{
+    position:absolute;z-index:4;top:env(safe-area-inset-top,0px);left:0;right:0;
+    display:flex;flex-direction:row;align-items:center;justify-content:space-between;
+    gap:8px;margin:0;padding:12px 14px 10px;
+    color:#fff;background:linear-gradient(180deg,rgba(0,0,0,.72),rgba(0,0,0,0));
+  }
+  body.camera-live .camera-head b{color:#fff;font-size:13px;}
+  body.camera-live .camera-head small{color:rgba(255,255,255,.76);font-size:10px;}
+  body.camera-live .camera-head-actions{width:auto;display:flex;flex-direction:row;gap:9px;justify-content:flex-end;}
+  body.camera-live .switch-label{color:#fff;font-size:10px;white-space:nowrap;}
+  body.camera-live .switch{background:rgba(255,255,255,.36);}
+  body.camera-live .switch-label input:checked+.switch{background:#5eaf83;}
+  body.camera-live #startCameraBtn{display:none;}
+  body.camera-live .scan-context-row{
+    position:absolute;z-index:4;top:calc(58px + env(safe-area-inset-top,0px));left:10px;right:10px;
+    display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:0;
+    background:transparent;border:0;
+  }
+  body.camera-live .scan-context-row label{color:rgba(255,255,255,.9);font-size:9px;}
+  body.camera-live .scan-context-row input{
+    height:33px;margin-top:3px;padding:0 9px;color:#fff;
+    background:rgba(0,0,0,.38);border:1px solid rgba(255,255,255,.32);
+    border-radius:8px;font-size:11px;backdrop-filter:blur(5px);
+  }
+  body.camera-live .scan-context-row input::placeholder{color:rgba(255,255,255,.55);}
+  body.camera-live .scan-context-row small{display:none;}
+  body.camera-live .camera-stage{
+    position:absolute;z-index:1;left:0;right:0;
+    top:calc(108px + env(safe-area-inset-top,0px));
+    bottom:calc(92px + env(safe-area-inset-bottom,0px));
+    width:100vw;height:auto;min-height:0;max-width:none;max-height:none;
+    aspect-ratio:auto;margin:0;border:0;border-radius:0;background:#000;
+  }
+  body.camera-live .camera-stage video{
+    width:100%;height:100%;object-fit:contain;
+  }
+  body.camera-live .camera-guide{max-width:94%;}
+  body.camera-live .guide-center span{font-size:13px;}
+  body.camera-live .guide-center small{font-size:10px;}
+  body.camera-live .camera-overlay-status{left:12px;bottom:10px;font-size:10px;}
+  body.camera-live .camera-controls{
+    position:absolute;z-index:5;left:0;right:0;bottom:0;
+    display:flex;flex-direction:row;align-items:center;justify-content:space-around;
+    gap:8px;margin:0;padding:12px 12px calc(12px + env(safe-area-inset-bottom,0px));
+    background:linear-gradient(0deg,rgba(0,0,0,.88),rgba(0,0,0,.48),transparent);
+  }
+  body.camera-live .camera-controls>*{flex:0 1 auto;min-width:0;}
+  body.camera-live .camera-controls .button{min-height:43px;padding:10px 12px;font-size:10px;}
+  body.camera-live .camera-controls .button-capture{flex:1;max-width:190px;min-height:50px;font-size:12px;border-radius:28px;}
+  body.camera-live .camera-tip{display:none;}
+}
