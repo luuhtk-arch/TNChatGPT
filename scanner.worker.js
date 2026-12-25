@@ -386,6 +386,66 @@ function scoreSingleGroup(gray, w, h, xs, y, offsets) {
   return { ...classifyChoice(scores), bubbles: scores };
 }
 
+// Part III has four digit columns, but the last one or more columns may be
+// intentionally blank. Only a blank inside the digit sequence is invalid.
+function readShortAnswer(gray, w, h, xs, ys, offsets) {
+  const digitColumns = readDigitColumns(gray, w, h, xs, ys, offsets);
+  const sign = scoreSingleGroup(gray, w, h, [xs[0]], 2010, offsets);
+  const decimal = scoreSingleGroup(gray, w, h, [xs[1], xs[2]], 2050, offsets);
+
+  const uncertainColumn = digitColumns.some(d => d.status === 'DOUBLE' || d.status === 'UNCERTAIN');
+  const selectedPositions = digitColumns
+    .map((d, i) => d.value == null ? -1 : i)
+    .filter(i => i >= 0);
+  const lastSelected = selectedPositions.length ? Math.max(...selectedPositions) : -1;
+  const hasDigitGap = lastSelected >= 0 && digitColumns
+    .slice(0, lastSelected + 1).some(d => d.value == null);
+  const hasAmbiguousSign = sign.status === 'DOUBLE' || sign.status === 'UNCERTAIN';
+  const hasAmbiguousDecimal = decimal.status === 'DOUBLE' || decimal.status === 'UNCERTAIN';
+
+  let answer = '';
+  let invalidReason = '';
+  if (uncertainColumn || hasAmbiguousSign || hasAmbiguousDecimal) {
+    invalidReason = 'có cột chữ số, dấu âm hoặc dấu phẩy chưa rõ';
+  } else if (hasDigitGap) {
+    invalidReason = 'có cột chữ số bị bỏ trống ở giữa';
+  } else if (lastSelected >= 0) {
+    const digits = digitColumns.slice(0, lastSelected + 1).map(d => d.value).join('');
+    const decimalPosition = decimal.selected == null ? null : decimal.selected === 0 ? 1 : 2;
+    if (decimalPosition != null && digits.length <= decimalPosition) {
+      invalidReason = 'vị trí dấu phẩy không phù hợp với số chữ số đã tô';
+    } else {
+      answer = decimalPosition == null
+        ? digits
+        : digits.slice(0, decimalPosition) + ',' + digits.slice(decimalPosition);
+      if (sign.selected === 0) answer = '-' + answer;
+    }
+  } else if (sign.selected != null || decimal.selected != null) {
+    invalidReason = 'đã tô dấu âm/dấu phẩy nhưng chưa tô chữ số';
+  }
+
+  const activeStatuses = lastSelected >= 0
+    ? digitColumns.slice(0, lastSelected + 1).map(d => d.status)
+    : [];
+  const statusPool = [...activeStatuses, sign.status, decimal.status];
+  let status = 'EMPTY';
+  if (invalidReason) status = 'UNCERTAIN';
+  else if (statusPool.includes('DOUBLE')) status = 'DOUBLE';
+  else if (statusPool.includes('UNCERTAIN')) status = 'UNCERTAIN';
+  else if (statusPool.includes('RESIDUE')) status = 'RESIDUE';
+  else if (answer) status = 'MARKED';
+
+  return {
+    answer, status, invalidReason,
+    digits: digitColumns.map(d => d.value),
+    digitStatuses: digitColumns.map(d => d.status),
+    signSelected: sign.selected != null,
+    signStatus: sign.status,
+    decimalSelected: decimal.selected,
+    decimalStatus: decimal.status
+  };
+}
+
 function analyzeBlur(gray, w, h) {
   let sum = 0, sum2 = 0, n = 0;
   for (let y = 2; y < h - 2; y += 3) for (let x = 2; x < w - 2; x += 3) {
@@ -407,27 +467,25 @@ function qualityForBitmap(bitmap) {
   const orientedMatches = matchCameraCorners(corners, best.w, best.h);
   // Translate the matches back to the four visible corners of the camera
   // preview (the guide itself is not rotated with the worker image).
-  const cornerMatches = best.angle === 180
-    ? [orientedMatches[2], orientedMatches[3], orientedMatches[0], orientedMatches[1]]
-    : best.angle === 90
-      ? [orientedMatches[1], orientedMatches[2], orientedMatches[3], orientedMatches[0]]
-      : best.angle === 270
-        ? [orientedMatches[3], orientedMatches[0], orientedMatches[1], orientedMatches[2]]
-        : orientedMatches;
-  const allCornersMatched = orientedMatches.every(Boolean);
+  // The preview is rotated to this detected orientation by the UI, so the
+  // guide indicators use the same portrait-oriented corner order.
+  const cornerMatches = orientedMatches;
+  const matchedCornerCount = cornerMatches.filter(Boolean).length;
+  const allCornersMatched = matchedCornerCount === 4;
+  const enoughCornersMatched = matchedCornerCount >= 3;
   const markerCount = best.markers.length;
   const ratio = corners ? Math.hypot(corners[1].x - corners[0].x, corners[1].y - corners[0].y)
     / Math.hypot(corners[3].x - corners[0].x, corners[3].y - corners[0].y) : 0;
-  const ok = !!corners && allCornersMatched && markerCount >= 4 && best.score > 5 && blur > 16 && ratio > 0.48 && ratio < 0.88;
+  const ok = !!corners && enoughCornersMatched && markerCount >= 4 && best.score > 5 && blur > 16 && ratio > 0.48 && ratio < 0.88;
   return {
     ok, markerCount, sharpness: Math.round(blur), orientation: best.angle,
-    cornerMatches, allCornersMatched,
+    cornerMatches, matchedCornerCount, allCornersMatched, enoughCornersMatched,
     reason: !corners ? 'Không nhận đủ mốc vuông ở mép phiếu'
-      : !allCornersMatched ? `Canh 4 ô vuông ở góc phiếu · khớp ${cornerMatches.filter(Boolean).length}/4`
-      : blur <= 16 ? 'Ảnh chưa đủ nét, giữ máy chắc hơn'
-      : markerCount < 4 ? 'Thiếu mốc căn chỉnh, cần đặt trọn phiếu vào khung'
+      : !enoughCornersMatched ? `Canh ít nhất 3/4 ô vuông · hiện khớp ${matchedCornerCount}/4`
+      : blur <= 16 ? 'Đã khớp ít nhất 3 góc nhưng ảnh chưa đủ nét, giữ máy chắc hơn'
+      : markerCount < 4 ? 'Thiếu mốc đen để hiệu chỉnh, cần đặt trọn phiếu vào khung'
       : best.score <= 5 || ratio <= 0.48 || ratio >= 0.88 ? 'Phiếu chưa nằm đúng khung, hãy căn chỉnh lại'
-      : 'Đã khớp đủ 4 góc · phiếu sẵn sàng'
+      : `Đã khớp ${matchedCornerCount}/4 góc · phiếu sẵn sàng`
   };
 }
 
@@ -483,35 +541,19 @@ async function scanBitmap(bitmap) {
     p2.push(rowAnswers); p2Status.push(rowStates);
   }
 
-  const p3 = [], p3Status = [];
+  const p3 = [], p3Status = [], p3Meta = [];
   for (let q = 0; q < 6; q++) {
-    const digits = [];
-    const states = [];
-    for (let col = 0; col < 4; col++) {
-      // Read one vertical 0-9 digit column.
-      const d = readDigitColumns(gray, w, h, [P3_X[q][col]], P3_Y, offsets)[0];
-      digits.push(d.value == null ? '' : d.value); states.push(d.status);
+    const decoded = readShortAnswer(gray, w, h, P3_X[q], P3_Y, offsets);
+    p3.push(decoded.answer);
+    p3Status.push(decoded.status);
+    p3Meta.push(decoded);
+    if (decoded.status === 'RESIDUE') addWarning(warnings, `Phần III câu ${q + 1}: có dấu vết tẩy, cần rà soát.`);
+    if (decoded.status === 'DOUBLE' || decoded.status === 'UNCERTAIN') {
+      addWarning(warnings, `Phần III câu ${q + 1}: ${decoded.invalidReason || 'cần xác nhận đáp án ngắn.'}`);
     }
-    const sign = scoreSingleGroup(gray, w, h, [P3_X[q][0]], 2010, offsets);
-    const decimal = scoreSingleGroup(gray, w, h, [P3_X[q][1], P3_X[q][2]], 2050, offsets);
-    const digitString = digits.join('');
-    let answer = digits.some(d => d === '') ? '' : digitString;
-    if (answer && decimal.selected != null) {
-      const at = decimal.selected === 0 ? 1 : 2;
-      answer = answer.slice(0, at) + ',' + answer.slice(at);
-    }
-    if (answer && sign.selected === 0) answer = '-' + answer;
-    const statusList = [...states, sign.status, decimal.status];
-    const worst = statusList.includes('DOUBLE') ? 'DOUBLE'
-      : statusList.includes('UNCERTAIN') ? 'UNCERTAIN'
-      : statusList.includes('RESIDUE') ? 'RESIDUE'
-      : statusList.includes('EMPTY') ? 'EMPTY' : 'MARKED';
-    p3.push(answer); p3Status.push(worst);
-    if (worst === 'RESIDUE') addWarning(warnings, `Phần III câu ${q + 1}: có dấu vết tẩy.`);
-    if (worst === 'DOUBLE' || worst === 'UNCERTAIN' || (answer && answer.length < 4)) addWarning(warnings, `Phần III câu ${q + 1}: cần xác nhận đáp án ngắn.`);
   }
 
-  const answers = { sbd, examCode, p1, p1Status, p2, p2Status, p3, p3Status,
+  const answers = { sbd, examCode, p1, p1Status, p2, p2Status, p3, p3Status, p3Meta,
     idStates: { sbd: sbdDigits.map(d => d.status), code: codeDigits.map(d => d.status) },
     diagnostics: { markerCount: best.markers.length, localAnchors: offsets.length, orientation: best.angle, sharpness: Math.round(analyzeBlur(gray, w, h)) } };
 
@@ -546,9 +588,16 @@ async function scanBitmap(bitmap) {
     drawBubble(P2_X[q][c], P2_Y[r], p2[q][r] != null && (p2[q][r] === (c === 0)) ? '#16834a' : colorFor(st), 10);
   }
   for (let q = 0; q < 6; q++) {
+    const meta = p3Meta[q];
     for (let c = 0; c < 4; c++) for (let r = 0; r < 10; r++) {
-      const isChosen = p3[q] && p3[q].replace(/[-,]/g, '')[c] === String(r);
-      drawBubble(P3_X[q][c], P3_Y[r], isChosen ? '#16834a' : colorFor(p3Status[q]), 9.5);
+      const isChosen = meta?.digits?.[c] === String(r);
+      const colStatus = meta?.digitStatuses?.[c] || 'EMPTY';
+      drawBubble(P3_X[q][c], P3_Y[r], isChosen ? '#16834a' : colorFor(colStatus), 9.5);
+    }
+    drawBubble(P3_X[q][0], 2010, meta?.signSelected ? '#16834a' : colorFor(meta?.signStatus || 'EMPTY'), 9.5);
+    for (let c = 0; c < 2; c++) {
+      const chosen = meta?.decimalSelected === c;
+      drawBubble(P3_X[q][c + 1], 2050, chosen ? '#16834a' : colorFor(meta?.decimalStatus || 'EMPTY'), 9.5);
     }
   }
   ctx.fillStyle = 'rgba(255,255,255,.9)'; ctx.fillRect(24, 12, 490, 42);

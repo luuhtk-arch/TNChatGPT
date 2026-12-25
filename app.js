@@ -746,26 +746,45 @@ function updateQualityUI(result) {
     node.classList.toggle('matched', !!cornerMatches[index]);
     node.setAttribute('aria-label', `${['Trên trái', 'Trên phải', 'Dưới phải', 'Dưới trái'][index]} ${cornerMatches[index] ? 'đã khớp' : 'chưa khớp'}`);
   });
-  $('guideCenter')?.classList.toggle('is-ready', !!result.allCornersMatched);
+  $('guideCenter')?.classList.toggle('is-ready', !!result.ok);
   $('markerQuality').textContent = result.markerCount ? `${result.markerCount} mốc` : 'Chưa thấy';
   $('sharpnessQuality').textContent = result.sharpness ? `${result.sharpness} ${result.sharpness > 16 ? '· đạt' : '· mờ'}` : 'Chưa có';
-  $('alignQuality').textContent = result.allCornersMatched ? (result.ok ? 'Đủ 4 góc · sẵn sàng' : 'Đủ 4 góc · kiểm tra ảnh') : `Khớp ${cornerMatches.filter(Boolean).length}/4 góc`;
+  const matched = Number(result.matchedCornerCount ?? cornerMatches.filter(Boolean).length);
+  $('alignQuality').textContent = result.ok ? `Đủ ${matched}/4 góc · sẵn sàng` : `Khớp ${matched}/4 góc`;
+  const video = $('cameraVideo');
+  if (video && Number.isFinite(Number(result.orientation))) {
+    const nextRotation = String(Number(result.orientation));
+    if (video.dataset.scanRotation !== nextRotation) {
+      video.dataset.scanRotation = nextRotation;
+      layoutCameraGuide();
+    }
+  }
 }
 
 function layoutCameraGuide() {
   const stage = $('cameraStage'), video = $('cameraVideo'), guide = $('cameraGuide');
   if (!stage || !video || !guide || !video.videoWidth || !video.videoHeight) return;
   const sw = stage.clientWidth, sh = stage.clientHeight;
-  const scale = Math.min(sw / video.videoWidth, sh / video.videoHeight);
-  const contentW = video.videoWidth * scale, contentH = video.videoHeight * scale;
+  const rotation = Number(video.dataset.scanRotation ?? (video.videoWidth >= video.videoHeight ? 90 : 0));
+  const quarterTurn = rotation === 90 || rotation === 270;
+  const orientedW = quarterTurn ? video.videoHeight : video.videoWidth;
+  const orientedH = quarterTurn ? video.videoWidth : video.videoHeight;
+  const scale = Math.min(sw / orientedW, sh / orientedH);
+  const contentW = orientedW * scale, contentH = orientedH * scale;
   const contentLeft = (sw - contentW) / 2, contentTop = (sh - contentH) / 2;
-  // When the phone is held in landscape, the form is shown sideways in the
-  // raw video frame while the scanner worker rotates it upright.
-  const landscapeFeed = video.videoWidth >= video.videoHeight;
-  const ratio = landscapeFeed ? 2705 / 1863 : 1863 / 2705;
-  guide.classList.toggle('landscape-feed', landscapeFeed);
+
+  // Rotate only the live preview. Captured pixels stay untouched and the worker
+  // applies the same orientation before reading the form.
+  video.style.right = 'auto'; video.style.bottom = 'auto';
+  video.style.left = '50%'; video.style.top = '50%';
+  video.style.width = `${quarterTurn ? sh : sw}px`;
+  video.style.height = `${quarterTurn ? sw : sh}px`;
+  video.style.transform = `translate(-50%, -50%) rotate(${rotation}deg)`;
+
+  const ratio = 1863 / 2705; // The answer sheet and guide are always portrait.
   const guideW = Math.min(contentW * 0.90, contentH * 0.90 * ratio);
   const guideH = guideW / ratio;
+  guide.classList.remove('landscape-feed');
   guide.style.width = `${guideW}px`;
   guide.style.height = `${guideH}px`;
   guide.style.left = `${contentLeft + (contentW - guideW) / 2}px`;
@@ -780,10 +799,11 @@ async function startCamera() {
     initWorker();
     cameraStream = await navigator.mediaDevices.getUserMedia({
       audio: false,
-      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 2560 } }
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1080 }, height: { ideal: 1920 }, aspectRatio: { ideal: 9 / 16 }, frameRate: { ideal: 30, max: 30 } }
     });
     $('cameraVideo').srcObject = cameraStream;
     await $('cameraVideo').play();
+    $('cameraVideo').dataset.scanRotation = String($('cameraVideo').videoWidth >= $('cameraVideo').videoHeight ? 90 : 0);
     layoutCameraGuide();
     $('startCameraBtn').disabled = true; $('stopCameraBtn').disabled = false; $('captureBtn').disabled = false;
     $('cameraSubline').textContent = 'Camera sau đang hoạt động';

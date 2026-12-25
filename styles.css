@@ -36,3 +36,13 @@
 .edit-meta{grid-template-columns:repeat(5,minmax(0,1fr))}
 @media(max-width:900px){.edit-meta{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:600px){.edit-meta{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+
+/* Final camera layout: portrait answer-sheet framing with transparent guide squares. */
+.camera-stage{width:auto;height:min(78vh,760px);aspect-ratio:1863/2705;max-width:100%;min-height:0;margin:0 auto;}
+.camera-stage video{inset:auto;left:50%;top:50%;right:auto;bottom:auto;transform:translate(-50%,-50%);object-fit:contain;}
+.camera-guide{border:1px dashed rgba(255,255,255,.42);border-radius:4px;box-shadow:none;background:transparent;}
+.guide-corner{background:transparent!important;border:3px solid rgba(255,255,255,.92)!important;border-radius:3px;box-shadow:0 1px 7px rgba(0,0,0,.55);}
+.guide-corner.matched{background:#b7eb35!important;border-color:#b7eb35!important;box-shadow:0 0 0 4px rgba(183,235,53,.24),0 1px 8px rgba(0,0,0,.5);}
+@media(max-width:900px){.camera-stage{height:74vh;max-height:720px;max-width:460px;}}
+@media(max-width:600px){.camera-stage{height:72vh;max-height:650px;max-width:390px;}}
