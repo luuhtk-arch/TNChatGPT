@@ -112,12 +112,12 @@ function initWorker() {
   }
 }
 
-function askWorker(type, bitmap) {
+function askWorker(type, bitmap, extra = {}) {
   initWorker();
   const id = ++workerSeq;
   return new Promise((resolve, reject) => {
     workerPending.set(id, { resolve, reject });
-    worker.postMessage({ id, type, bitmap }, [bitmap]);
+    worker.postMessage({ id, type, bitmap, ...extra }, [bitmap]);
   }).then(v => v.result);
 }
 
@@ -287,10 +287,12 @@ function updateKeyCompleteness() {
   const key = ensureKey(activeCode);
   const filledP1 = key.p1.slice(0, config.p1).filter(Boolean).length;
   const filledP2 = key.p2.slice(0, config.p2).flat().filter(Boolean).length;
-  const filledP3 = key.p3.slice(0, config.p3).filter(v => String(v).trim()).length;
+  const filledP3 = key.p3.slice(0, config.p3).filter(v => parseDecimal(v) != null).length;
   const total = config.p1 + config.p2 * 4 + config.p3;
   const done = filledP1 + filledP2 + filledP3;
-  $('keyCompleteness').textContent = total ? `Đã nhập ${done}/${total} ý đáp án` : 'Môn này không sử dụng phần câu hỏi nào trên phiếu';
+  $('keyCompleteness').textContent = total
+    ? `Đã nhập ${done}/${total} ý · P.I ${filledP1}/${config.p1} · P.II ${filledP2}/${config.p2 * 4} · P.III ${filledP3}/${config.p3}`
+    : 'Môn này không sử dụng phần câu hỏi nào trên phiếu';
 }
 
 function changeKeyCode(code) {
@@ -524,7 +526,7 @@ async function importAnswerExcel(file) {
     let recognized = false;
     for (const name of wb.SheetNames) {
       const ws = wb.Sheets[name];
-      const matrix = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false });
+      const matrix = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: true });
       recognized = importMatrixRows(matrix, imported) || recognized;
       if (recognized) continue;
       const rows = XLSX.utils.sheet_to_json(ws, { defval: '', raw: false });
@@ -538,7 +540,11 @@ async function importAnswerExcel(file) {
     answerKeys = { ...answerKeys, ...imported };
     activeCode = Object.keys(imported).sort()[0];
     updateKeyCodeSelect(); renderConfig(); renderKeyEditor(); recalculateAll(); saveState();
-    toast(`Đã nạp ${Object.keys(imported).length} mã đề từ file Excel.`);
+    const importedCodes = Object.keys(imported);
+    const p3Valid = importedCodes.reduce((sum, code) => sum + imported[code].p3.slice(0, config.p3).filter(v => parseDecimal(v) != null).length, 0);
+    const p3Expected = importedCodes.length * config.p3;
+    const p3Note = config.p3 ? ` Phần III: ${p3Valid}/${p3Expected} đáp án số hợp lệ.` : '';
+    toast(`Đã nạp ${importedCodes.length} mã đề từ Excel.${p3Note}`, 4800);
   } catch (err) {
     console.error(err); toast('Không đọc được file Excel. Kiểm tra định dạng và thử lại.');
   } finally { $('keyFileInput').value = ''; }
@@ -546,8 +552,16 @@ async function importAnswerExcel(file) {
 
 function parseDecimal(value) {
   if (value == null || String(value).trim() === '') return null;
-  let s = String(value).trim().replace(/\s/g, '').replace(',', '.');
-  if (!/^-?\d+(\.\d+)?$/.test(s)) return null;
+  // Handle Excel numeric cells and Vietnamese decimal-comma text consistently.
+  // Also accept a missing leading zero (",5" / ".5") and Unicode minus signs.
+  let s = String(value).trim()
+    .replace(/[−–—﹣]/g, '-')
+    .replace(/[＋]/g, '+')
+    .replace(/[٫]/g, '.')
+    .replace(/\s/g, '')
+    .replace(',', '.');
+  if (/^[+-]?\./.test(s)) s = s.replace(/^([+-]?)\./, '$10.');
+  if (!/^[+-]?\d+(\.\d+)?$/.test(s)) return null;
   const n = Number(s);
   return Number.isFinite(n) ? n : null;
 }
@@ -622,17 +636,33 @@ function scoreRecord(record, addRuntimeWarnings = true) {
   }
   record.p2Direction = p2Direction;
   let p3Correct = 0, p3Available = 0;
+  const p3Details = [], missingP3Keys = [];
   for (let q = 0; q < config.p3; q++) {
-    const expected = parseDecimal(key.p3[q]);
-    if (expected == null) continue;
-    p3Available++;
-    const got = parseDecimal(record.p3?.[q]);
-    if (got != null && Math.abs(got - expected) < 1e-8) p3Correct++;
+    const expectedRaw = String(key.p3?.[q] ?? '').trim();
+    const scannedRaw = String(record.p3?.[q] ?? '').trim();
+    const expected = parseDecimal(expectedRaw);
+    const got = parseDecimal(scannedRaw);
+    let result = 'KEY_MISSING';
+    if (expected == null) {
+      missingP3Keys.push(q + 1);
+    } else {
+      p3Available++;
+      if (got == null) result = 'NO_READ';
+      else if (Math.abs(got - expected) < 1e-8) { p3Correct++; result = 'CORRECT'; }
+      else result = 'WRONG';
+    }
+    p3Details.push({ question: q + 1, scannedRaw, scanned: got, expectedRaw, expected, result });
   }
+  if (missingP3Keys.length) {
+    addWarningUnique(warnings, `Chưa nhập đáp án Phần III câu ${missingP3Keys.join(', ')} cho mã đề ${code}.`);
+  }
+  const unreadP3 = p3Details.filter(x => x.result === 'NO_READ').map(x => x.question);
+  if (unreadP3.length) addWarningUnique(warnings, `Phần III chưa nhận diện được đáp án câu ${unreadP3.join(', ')}.`);
   const p1Score = p1Correct * 0.25;
   const p3Score = p3Correct * config.p3Point;
   record.p1Correct = p1Correct; record.p1Available = p1Available;
   record.p2Breakdown = p2Breakdown; record.p3Correct = p3Correct; record.p3Available = p3Available;
+  record.p3KeyCount = p3Available; record.p3Details = p3Details;
   record.p1Score = round2(p1Score); record.p2Score = round2(p2Score); record.p3Score = round2(p3Score);
   const allPartsAvailable = (config.p1 === 0 || p1Available === config.p1)
     && (config.p2 === 0 || p2Breakdown.every(x => x.complete))
@@ -670,7 +700,9 @@ function resultFromScan(scan, id, filename, context = {}) {
     sbd: answers.sbd || '', examCode: answers.examCode || '', scanValid: !!scan.valid,
     p1: answers.p1 || Array(40).fill(null), p1Status: answers.p1Status || [],
     p2: answers.p2 || Array.from({ length: 8 }, () => Array(4).fill(null)), p2Status: answers.p2Status || [],
-    p3: answers.p3 || Array(6).fill(''), p3Status: answers.p3Status || [],
+    // Keep every decoded short answer as a string all the way into scoreRecord.
+    p3: Array.from({ length: 6 }, (_, q) => String(answers.p3?.[q] ?? '').trim()),
+    p3Status: answers.p3Status || [],
     diagnostics: answers.diagnostics || {},
     baseWarnings: [...(scan.warnings || [])], warnings: [],
     manualEdited: false
@@ -686,7 +718,7 @@ async function processPhoto(bitmap, originalBlob, filename, options = {}) {
   scanBusy = true;
   $('qualityStatus').innerHTML = '<span class="status-dot"></span><span>Đang căn chỉnh và đọc ô…</span>';
   try {
-    const scan = await askWorker('scan', bitmap);
+    const scan = await askWorker('scan', bitmap, Number.isInteger(options.orientation) ? { orientation: options.orientation } : {});
     const id = options.id || recordId();
     const previousRecord = records.find(r => r.id === id);
     const context = options.preserveContext && previousRecord
@@ -728,7 +760,10 @@ async function renderLastScan(record, blob) {
   if (old?.dataset.objectUrl) URL.revokeObjectURL(old.dataset.objectUrl);
   const url = URL.createObjectURL(blob);
   host.className = 'last-scan';
-  host.innerHTML = `<img alt="Ảnh phiếu đã chấm" src="${url}" data-object-url="${url}"><b>SBD ${escapeHtml(record.sbd || 'Chưa đọc rõ')} · Mã đề ${escapeHtml(record.examCode || '????')}</b><span>${record.score == null ? 'Chưa tính được điểm' : `Điểm ${record.score.toFixed(2)}/10`} · ${record.warnings.length ? `${record.warnings.length} cảnh báo` : 'Không có cảnh báo'}</span><button class="text-button" id="editLastScanBtn" type="button">Sửa kết quả phiếu này →</button>`;
+  const p3Audit = config.p3 && record.p3Details?.length
+    ? `<small class="last-p3-audit"><b>Phần III:</b> ${record.p3Details.map(d => `C${d.question}: đọc ${escapeHtml(d.scannedRaw || '—')} / đáp án ${escapeHtml(d.expectedRaw || '—')} ${d.result === 'CORRECT' ? '✓' : d.result === 'WRONG' ? '✕' : d.result === 'NO_READ' ? '…' : '?'}`).join(' · ')}</small>`
+    : '';
+  host.innerHTML = `<img alt="Ảnh phiếu đã chấm" src="${url}" data-object-url="${url}"><b>SBD ${escapeHtml(record.sbd || 'Chưa đọc rõ')} · Mã đề ${escapeHtml(record.examCode || '????')}</b><span>${record.score == null ? 'Chưa tính được điểm' : `Điểm ${record.score.toFixed(2)}/10`} · ${record.warnings.length ? `${record.warnings.length} cảnh báo` : 'Không có cảnh báo'}</span>${p3Audit}<button class="text-button" id="editLastScanBtn" type="button">Sửa kết quả phiếu này →</button>`;
   $('editLastScanBtn').addEventListener('click', () => openEdit(record.id));
 }
 
@@ -747,7 +782,8 @@ function updateQualityUI(result) {
     node.setAttribute('aria-label', `${['Trên trái', 'Trên phải', 'Dưới phải', 'Dưới trái'][index]} ${cornerMatches[index] ? 'đã khớp' : 'chưa khớp'}`);
   });
   $('guideCenter')?.classList.toggle('is-ready', !!result.ok);
-  $('markerQuality').textContent = result.markerCount ? `${result.markerCount} mốc` : 'Chưa thấy';
+  $('captureBtn').disabled = !cameraStream || !result.ok || scanBusy;
+  $('markerQuality').textContent = result.fiducialCount ? `${result.fiducialCount}/8 mốc ngoài` : result.markerCount ? `${result.markerCount} mốc` : 'Chưa thấy';
   $('sharpnessQuality').textContent = result.sharpness ? `${result.sharpness} ${result.sharpness > 16 ? '· đạt' : '· mờ'}` : 'Chưa có';
   const matched = Number(result.matchedCornerCount ?? cornerMatches.filter(Boolean).length);
   $('alignQuality').textContent = result.ok ? `Đủ ${matched}/4 góc · sẵn sàng` : `Khớp ${matched}/4 góc`;
@@ -797,15 +833,29 @@ async function startCamera() {
   }
   try {
     initWorker();
-    cameraStream = await navigator.mediaDevices.getUserMedia({
+    const cameraVideo = $('cameraVideo');
+    const preferredConstraints = {
       audio: false,
-      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1080 }, height: { ideal: 1920 }, aspectRatio: { ideal: 9 / 16 }, frameRate: { ideal: 30, max: 30 } }
-    });
-    $('cameraVideo').srcObject = cameraStream;
-    await $('cameraVideo').play();
-    $('cameraVideo').dataset.scanRotation = String($('cameraVideo').videoWidth >= $('cameraVideo').videoHeight ? 90 : 0);
+      // Do not force a portrait aspect ratio on the sensor. Many phones expose
+      // a landscape sensor stream even while held upright; the OMR worker and
+      // preview rotate it consistently after reading the fiducials.
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30, max: 30 } }
+    };
+    try {
+      cameraStream = await navigator.mediaDevices.getUserMedia(preferredConstraints);
+    } catch (firstError) {
+      console.warn('Camera constraints fallback:', firstError);
+      cameraStream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' } } });
+    }
+    cameraVideo.srcObject = cameraStream;
+    await cameraVideo.play();
+    if (!cameraVideo.videoWidth || !cameraVideo.videoHeight) {
+      await new Promise(resolve => cameraVideo.addEventListener('loadedmetadata', resolve, { once: true }));
+    }
+    cameraVideo.style.objectFit = 'contain';
+    cameraVideo.dataset.scanRotation = String(cameraVideo.videoWidth >= cameraVideo.videoHeight ? 90 : 0);
     layoutCameraGuide();
-    $('startCameraBtn').disabled = true; $('stopCameraBtn').disabled = false; $('captureBtn').disabled = false;
+    $('startCameraBtn').disabled = true; $('stopCameraBtn').disabled = false; $('captureBtn').disabled = true;
     $('cameraSubline').textContent = 'Camera sau đang hoạt động';
     try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); await audioCtx.resume(); } catch (_) {}
     autoLocked = false; stableSince = 0; badQualityFrames = 0;
@@ -865,8 +915,9 @@ async function captureAndScan(fromAuto = false) {
   const bitmap = await createImageBitmap(canvas);
   const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.94));
   if (!blob) { bitmap.close?.(); toast('Không tạo được ảnh từ camera.'); return; }
+  $('captureBtn').disabled = true;
   if (fromAuto) $('qualityStatus').innerHTML = '<span class="status-dot"></span><span>Đã nhận phiếu · đang chấm…</span>';
-  await processPhoto(bitmap, blob, `camera_${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`);
+  await processPhoto(bitmap, blob, `camera_${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`, { orientation: Number(video.dataset.scanRotation || 0) });
   // Avoid rescanning the same sheet while it remains in view.
   autoLocked = true;
   stableSince = 0;
@@ -983,7 +1034,7 @@ function updateResultsUI() {
     const state = warning ? (r.warnings?.some(w => /không nhận|trùng|chưa có đáp án|sai/i.test(w)) ? 'bad' : 'warn') : 'ok';
     const label = warning ? (state === 'bad' ? 'Kiểm tra' : 'Cần rà soát') : 'Đã chấm';
     const p2Direction = config.subject === 'Tin học' && r.p2Direction ? `<small class="p2-direction">${escapeHtml(r.p2Direction)}</small>` : '';
-    return `<tr data-record="${escapeHtml(r.id)}"><td>${index + 1}</td><td><b>${escapeHtml(r.sbd || '—')}</b></td><td>${escapeHtml(r.examCode || '—')}</td><td>${escapeHtml(r.room || '—')}</td><td>${escapeHtml(r.className || '—')}</td><td>${r.p1Correct ?? '—'}/${r.p1Available ?? '—'}</td><td>${r.p2Score == null ? '—' : r.p2Score.toFixed(2)}${p2Direction}</td><td>${r.p3Correct ?? '—'}/${r.p3Available ?? '—'}</td><td>${r.score == null ? '—' : `<span class="score-chip">${r.score.toFixed(2)}</span>`}</td><td><span class="status-chip ${state}">${label}</span></td><td><span aria-hidden="true">›</span></td></tr>`;
+    return `<tr data-record="${escapeHtml(r.id)}"><td>${index + 1}</td><td><b>${escapeHtml(r.sbd || '—')}</b></td><td>${escapeHtml(r.examCode || '—')}</td><td>${escapeHtml(r.room || '—')}</td><td>${escapeHtml(r.className || '—')}</td><td>${r.p1Correct ?? '—'}/${r.p1Available ?? '—'}</td><td>${r.p2Score == null ? '—' : r.p2Score.toFixed(2)}${p2Direction}</td><td>${r.p3Correct ?? '—'}/${config.p3}${config.p3 ? `<small class="p3-count-note">Đã có ${r.p3Available ?? 0}/${config.p3} đáp án chuẩn</small>` : ''}</td><td>${r.score == null ? '—' : `<span class="score-chip">${r.score.toFixed(2)}</span>`}</td><td><span class="status-chip ${state}">${label}</span></td><td><span aria-hidden="true">›</span></td></tr>`;
   }).join('') : '<tr><td colspan="11" class="table-empty">Chưa có dữ liệu phù hợp.</td></tr>';
   $('resultsBody').querySelectorAll('[data-record]').forEach(tr => tr.addEventListener('click', () => openEdit(tr.dataset.record)));
   const scored = scoped.filter(r => Number.isFinite(r.score));
@@ -1029,8 +1080,14 @@ function openEdit(id) {
     html += '</div></div>';
   }
   if (config.p3) {
-    html += '<div class="edit-section"><h4>Phần III · Trả lời ngắn</h4><div class="edit-answer-grid">';
-    for (let q = 0; q < config.p3; q++) html += `<label>Câu ${q + 1}<input data-edit-p3="${q}" value="${escapeHtml(record.p3?.[q] || '')}" inputmode="decimal"></label>`;
+    html += '<div class="edit-section"><h4>Phần III · Đối chiếu đáp án ngắn</h4><div class="edit-answer-grid">';
+    const recordKey = answerKeys[normalizeCode(record.examCode)] || null;
+    for (let q = 0; q < config.p3; q++) {
+      const expectedText = String(recordKey?.p3?.[q] ?? '').trim() || 'CHƯA NHẬP';
+      const detail = record.p3Details?.[q];
+      const matchText = detail?.result === 'CORRECT' ? 'KHỚP' : detail?.result === 'WRONG' ? 'SAI' : detail?.result === 'NO_READ' ? 'CHƯA ĐỌC' : 'THIẾU ĐÁP ÁN';
+      html += `<label>Câu ${q + 1}<small class="p3-audit">Đáp án: ${escapeHtml(expectedText)} · Đọc: ${escapeHtml(record.p3?.[q] || '—')} · ${matchText}</small><input data-edit-p3="${q}" value="${escapeHtml(record.p3?.[q] || '')}" inputmode="decimal"></label>`;
+    }
     html += '</div></div>';
   }
   if (record.warnings?.length) html += `<div class="edit-warnings"><b>Cảnh báo đang có:</b><br>${record.warnings.map(w => `• ${escapeHtml(w)}`).join('<br>')}</div>`;
@@ -1073,13 +1130,17 @@ function workbookRows(sourceRecords = getScopedRecords()) {
     r.p1Score ?? '', r.p2Score ?? '', r.p2Direction || '', `${r.p3Correct ?? 0}/${r.p3Available ?? 0}`, r.p3Score ?? '', r.score ?? '',
     r.needsReview ? 'Can ra soat' : 'Da cham', (r.warnings || []).join(' | ')
   ]));
-  const detailHeader = ['STT', 'Phong', 'Lop', 'SBD', 'MaDe', ...Array.from({ length: config.p1 }, (_, i) => `P1_${i + 1}`), ...Array.from({ length: config.p2 }, (_, i) => ['a','b','c','d'].map(x => `P2_${i + 1}${x}`)).flat(), ...Array.from({ length: config.p3 }, (_, i) => `P3_${i + 1}`), 'Ghi chu'];
+  const detailHeader = ['STT', 'Phong', 'Lop', 'SBD', 'MaDe', ...Array.from({ length: config.p1 }, (_, i) => `P1_${i + 1}`), ...Array.from({ length: config.p2 }, (_, i) => ['a','b','c','d'].map(x => `P2_${i + 1}${x}`)).flat(), ...Array.from({ length: config.p3 }, (_, i) => [`P3_${i + 1}_DaDoc`, `P3_${i + 1}_DapAn`, `P3_${i + 1}_KetQua`]).flat(), 'Ghi chu'];
   const detail = [detailHeader];
   sourceRecords.forEach((r, i) => {
     const row = [i + 1, r.room || '', r.className || '', r.sbd || '', r.examCode || ''];
     for (let q = 0; q < config.p1; q++) row.push(r.p1?.[q] || '');
     for (let q = 0; q < config.p2; q++) for (let j = 0; j < 4; j++) row.push(r.p2?.[q]?.[j] == null ? '' : r.p2[q][j] ? 'D' : 'S');
-    for (let q = 0; q < config.p3; q++) row.push(r.p3?.[q] || '');
+    for (let q = 0; q < config.p3; q++) {
+      const detailP3 = r.p3Details?.[q];
+      const statusLabel = detailP3?.result === 'CORRECT' ? 'Dung' : detailP3?.result === 'WRONG' ? 'Sai' : detailP3?.result === 'NO_READ' ? 'Chua doc' : 'Chua nhap dap an';
+      row.push(r.p3?.[q] || '', detailP3?.expectedRaw || '', statusLabel);
+    }
     row.push((r.warnings || []).join(' | '));
     detail.push(row);
   });
@@ -1179,9 +1240,9 @@ function wireEvents() {
   $('autoMode').addEventListener('change', () => {
     stableSince = 0;
     if ($('autoMode').checked) {
-      toast('Đã bật tự động chấm. Khi đủ 4 góc và ảnh rõ, app sẽ tự chụp.');
+      toast('Đã bật tự động chấm. Khi khớp ít nhất 3/4 góc và ảnh rõ, app sẽ tự chụp.');
     } else {
-      toast('Đã tắt tự động chấm. Hãy nhấn “Chụp và chấm” khi đã canh đủ 4 góc.');
+      toast('Đã tắt tự động chấm. Hãy nhấn “Chụp và chấm” khi phiếu đã vào khung.');
     }
   });
   $('scanRoom').addEventListener('input', () => { scanContext.room = $('scanRoom').value; saveState(); });
