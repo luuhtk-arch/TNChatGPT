@@ -94,7 +94,7 @@
           <div class="key-footer"><span id="keyCompleteness">Đáp án chưa được nhập</span><button id="saveKeyBtn" class="button button-primary" type="button">Lưu đáp án</button></div>
         </div>
       </div>
-      <div class="bottom-actions"><span class="subtle-copy">Mỗi mã đề được lưu độc lập. Có thể nạp một file Excel chứa nhiều mã đề.</span><button class="button button-primary button-next" data-goto="2" type="button">Tiếp tục chấm bài <span>→</span></button></div>
+      <div class="bottom-actions"><span class="subtle-copy">Mẫu Excel dạng ma trận: Phần, Câu ở 2 cột đầu; mỗi mã đề nằm ở một cột riêng. Có thể nhập nhiều mã đề cùng lúc.</span><button class="button button-primary button-next" data-goto="2" type="button">Tiếp tục chấm bài <span>→</span></button></div>
     </section>
 
     <section id="step2" class="step-panel">
@@ -104,15 +104,26 @@
       </div>
       <div class="camera-grid">
         <div class="panel camera-panel">
-          <div class="camera-head"><div><b>Camera chấm bài</b><small id="cameraSubline">Chưa kết nối camera</small></div><div class="camera-head-actions"><label class="switch-label"><input id="autoMode" type="checkbox" checked><span class="switch"></span><b>Tự động</b></label><button id="startCameraBtn" class="button button-primary" type="button">Mở camera</button></div></div>
+          <div class="camera-head"><div><b>Camera chấm bài</b><small id="cameraSubline">Chưa kết nối camera</small></div><div class="camera-head-actions"><label class="switch-label"><input id="autoMode" type="checkbox" checked><span class="switch"></span><b>Tự động chấm</b></label><button id="startCameraBtn" class="button button-primary" type="button">Mở camera</button></div></div>
+          <div class="scan-context-row">
+            <label>Phòng / Số phòng<input id="scanRoom" class="control" type="text" maxlength="40" placeholder="VD: 101 hoặc P.01"></label>
+            <label>Lớp<input id="scanClass" class="control" type="text" maxlength="40" placeholder="VD: 12A1"></label>
+            <small>Thông tin này được gắn vào các phiếu chấm tiếp theo.</small>
+          </div>
           <div class="camera-stage" id="cameraStage">
             <video id="cameraVideo" playsinline muted></video>
             <canvas id="cameraCanvas" hidden></canvas>
-            <div class="camera-guide"><div class="guide-corner tl"></div><div class="guide-corner tr"></div><div class="guide-corner bl"></div><div class="guide-corner br"></div><div class="guide-center"><span>Đặt trọn phiếu TLTN vào khung</span><small>Các ô vuông đen ở mép phiếu phải nhìn thấy rõ</small></div></div>
+            <div class="camera-guide" id="cameraGuide">
+              <div class="guide-corner tl" data-corner="0"></div>
+              <div class="guide-corner tr" data-corner="1"></div>
+              <div class="guide-corner br" data-corner="2"></div>
+              <div class="guide-corner bl" data-corner="3"></div>
+              <div class="guide-center" id="guideCenter"><span>Canh 4 ô vuông đen ở 4 góc phiếu</span><small>Ô chuyển xanh lá khi khớp · ảnh đủ nét sẽ tự chấm</small></div>
+            </div>
             <div class="camera-overlay-status" id="qualityStatus"><span class="status-dot"></span><span>Chờ camera</span></div>
           </div>
           <div class="camera-controls"><button id="captureBtn" class="button button-capture" type="button" disabled><span class="shutter"></span> Chụp và chấm</button><label class="button button-quiet file-button">Chọn ảnh phiếu<input id="imageFiles" type="file" accept="image/*" multiple hidden></label><button id="stopCameraBtn" class="button button-quiet" type="button" disabled>Đóng camera</button></div>
-          <div class="camera-tip"><span>⌁</span><span>Hệ thống chỉ tự chụp khi nhận đủ mốc, trang đủ nét và ổn định. Sau khi chấm, nhấc phiếu ra để nhận phiếu tiếp theo.</span></div>
+          <div class="camera-tip"><span>⌁</span><span>Canh 4 ô vuông đen ngoài phiếu vào 4 ô trắng trên màn hình. Ô khớp chuyển xanh lá chuối; khi đủ 4 góc và ảnh rõ, app tự chấm rồi phát âm báo để chuyển phiếu tiếp theo. Tắt “Tự động chấm” để dùng nút chụp thủ công.</span></div>
         </div>
         <aside class="panel scan-side">
           <div class="panel-kicker">TRẠNG THÁI QUÉT</div>
@@ -143,8 +154,8 @@
         <div class="summary-card alert-summary"><small>CẦN RÀ SOÁT</small><strong id="sumReview">0</strong><span>Phiếu có cảnh báo</span></div>
       </div>
       <div class="panel results-panel">
-        <div class="results-toolbar"><div><div class="panel-kicker">DANH SÁCH BÀI CHẤM</div><h3>Kết quả từng thí sinh</h3></div><div class="result-actions"><input id="resultSearch" class="control search-control" type="search" placeholder="Tìm SBD / mã đề"><button id="exportExcelBtn" class="button button-primary" type="button">↓ Xuất Excel</button><button id="exportImagesBtn" class="button button-quiet" type="button">↓ Xuất bộ ảnh</button></div></div>
-        <div class="table-wrap"><table class="results-table"><thead><tr><th>#</th><th>Số báo danh</th><th>Mã đề</th><th>Phần I</th><th>Phần II</th><th>Phần III</th><th>Điểm</th><th>Trạng thái</th><th></th></tr></thead><tbody id="resultsBody"><tr><td colspan="9" class="table-empty">Chưa có dữ liệu. Hãy chấm ảnh ở Bước 2.</td></tr></tbody></table></div>
+        <div class="results-toolbar"><div><div class="panel-kicker">DANH SÁCH BÀI CHẤM</div><h3>Kết quả từng thí sinh</h3></div><div class="result-actions"><input id="resultSearch" class="control search-control" type="search" placeholder="Tìm SBD / mã đề / phòng / lớp"><label class="scope-field"><span>Phạm vi</span><select id="resultScopeMode" class="control scope-control" aria-label="Phạm vi kết quả"><option value="all">Tất cả phiếu</option><option value="room">Theo phòng</option><option value="class">Theo lớp</option></select></label><label class="scope-field"><span>Phòng / lớp</span><select id="resultScopeValue" class="control scope-control" aria-label="Chọn phòng hoặc lớp" disabled><option value="__all__">Tất cả</option></select></label><button id="exportExcelBtn" class="button button-primary" type="button">↓ Xuất Excel</button><button id="exportImagesBtn" class="button button-quiet" type="button">↓ Xuất bộ ảnh</button></div></div>
+        <div class="table-wrap"><table class="results-table"><thead><tr><th>#</th><th>Số báo danh</th><th>Mã đề</th><th>Phòng</th><th>Lớp</th><th>Phần I</th><th>Phần II</th><th>Phần III</th><th>Điểm</th><th>Trạng thái</th><th></th></tr></thead><tbody id="resultsBody"><tr><td colspan="11" class="table-empty">Chưa có dữ liệu. Hãy chấm ảnh ở Bước 2.</td></tr></tbody></table></div>
         <div class="table-foot"><span id="tableFootText">Kết quả được lưu trên trình duyệt hiện tại.</span><button id="clearResultsBtn" class="text-button danger-text" type="button">Xóa toàn bộ kết quả</button></div>
       </div>
       <div class="panel export-panel"><div><div class="panel-kicker">LƯU TRỮ & ĐỐI SOÁT</div><b>Ảnh gốc, ảnh căn chỉnh và chấm lại</b><p>File Excel có cột ghi chú nghi ngờ. File ZIP tách riêng ảnh gốc và ảnh đã vẽ vòng đánh dấu.</p></div><div class="export-actions"><button id="exportOriginalsBtn" class="button button-quiet" type="button">Ảnh gốc</button><button id="exportOverlaysBtn" class="button button-quiet" type="button">Ảnh đã chấm</button><label class="button button-quiet file-button">Chấm lại từ ảnh gốc<input id="rescoreFiles" type="file" accept="image/*" multiple hidden></label></div></div>
@@ -161,6 +172,6 @@
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <div class="help-modal" id="helpModal" aria-hidden="true"><div class="help-card"><button id="closeHelpBtn" class="icon-btn" type="button">×</button><div class="eyebrow">HƯỚNG DẪN NHANH</div><h3>Quy trình chấm phiếu</h3><ol><li>Chọn môn, số câu và nhập đáp án theo từng mã đề hoặc nạp file Excel.</li><li>Mở camera, đặt phiếu ngay ngắn trong khung. Camera tự chụp khi đủ mốc đen, ảnh rõ và ổn định.</li><li>Nhấc phiếu vừa chấm ra để app tự nhận phiếu kế tiếp. Âm báo xác nhận sau mỗi lần chấm.</li><li>Kiểm tra các cảnh báo màu cam/đỏ; nhấn vào dòng kết quả để sửa SBD, mã đề hoặc câu trả lời.</li><li>Xuất Excel và bộ ảnh gốc/ảnh đã chấm để lưu trữ, đối soát.</li></ol><p class="help-foot">Ảnh và đáp án được xử lý trong trình duyệt. Không gửi ảnh lên máy chủ của ứng dụng.</p></div></div>
+  <div class="help-modal" id="helpModal" aria-hidden="true"><div class="help-card"><button id="closeHelpBtn" class="icon-btn" type="button">×</button><div class="eyebrow">HƯỚNG DẪN NHANH</div><h3>Quy trình chấm phiếu</h3><ol><li>Chọn môn, số câu và nhập đáp án theo từng mã đề hoặc nạp file Excel.</li><li>Nhập phòng/lớp (nếu cần), mở camera và canh 4 ô vuông đen ở 4 góc phiếu vào 4 ô vuông trên màn hình. Ô nào khớp sẽ chuyển xanh lá.</li><li>Khi đủ 4 góc, đủ mốc và ảnh rõ, app tự chấm nếu bật “Tự động”. Có thể tắt để chụp thủ công. Sau khi chấm, app phát âm báo và chờ phiếu kế tiếp.</li><li>Kiểm tra các cảnh báo màu cam/đỏ; nhấn vào dòng kết quả để sửa SBD, mã đề hoặc câu trả lời.</li><li>Xuất Excel và bộ ảnh gốc/ảnh đã chấm để lưu trữ, đối soát.</li></ol><p class="help-foot">Ảnh và đáp án được xử lý trong trình duyệt. Không gửi ảnh lên máy chủ của ứng dụng.</p></div></div>
 </body>
 </html>

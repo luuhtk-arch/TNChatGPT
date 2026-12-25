@@ -218,6 +218,32 @@ function getCornerMarkers(markers, w, h) {
   return [tl, tr, br, bl];
 }
 
+function getCameraGuideTargets(w, h) {
+  // The target boxes are centred on the actual four outer black-marker
+  // centres of the supplied sheet (not on the paper's outer edge).
+  const ratio = FORM.w / FORM.h;
+  const guideW = Math.min(w * 0.90, h * 0.90 * ratio);
+  const guideH = guideW / ratio;
+  const left = (w - guideW) / 2, top = (h - guideH) / 2;
+  return [
+    [61.5, 73], [1796.5, 73], [1796.5, 2637.5], [61.5, 2637.5]
+  ].map(([x, y]) => ({ x: left + guideW * x / FORM.w, y: top + guideH * y / FORM.h }));
+}
+
+function matchCameraCorners(corners, w, h) {
+  if (!corners) return [false, false, false, false];
+  const targets = getCameraGuideTargets(w, h);
+  const guideW = targets[1].x - targets[0].x;
+  const guideH = targets[3].y - targets[0].y;
+  const toleranceX = Math.max(13, guideW * 0.055);
+  const toleranceY = Math.max(13, guideH * 0.04);
+  return corners.map((corner, index) => {
+    const target = targets[index];
+    return Math.abs(corner.x - target.x) <= toleranceX
+      && Math.abs(corner.y - target.y) <= toleranceY;
+  });
+}
+
 function warpToTemplate(input, corners) {
   const outW = FORM.outW, outH = FORM.outH;
   const target = [
@@ -378,16 +404,30 @@ function qualityForBitmap(bitmap) {
   const best = chooseOrientation(bitmap, 720, angles);
   const blur = analyzeBlur(best.gray, best.w, best.h);
   const corners = getCornerMarkers(best.markers, best.w, best.h);
+  const orientedMatches = matchCameraCorners(corners, best.w, best.h);
+  // Translate the matches back to the four visible corners of the camera
+  // preview (the guide itself is not rotated with the worker image).
+  const cornerMatches = best.angle === 180
+    ? [orientedMatches[2], orientedMatches[3], orientedMatches[0], orientedMatches[1]]
+    : best.angle === 90
+      ? [orientedMatches[1], orientedMatches[2], orientedMatches[3], orientedMatches[0]]
+      : best.angle === 270
+        ? [orientedMatches[3], orientedMatches[0], orientedMatches[1], orientedMatches[2]]
+        : orientedMatches;
+  const allCornersMatched = orientedMatches.every(Boolean);
   const markerCount = best.markers.length;
   const ratio = corners ? Math.hypot(corners[1].x - corners[0].x, corners[1].y - corners[0].y)
     / Math.hypot(corners[3].x - corners[0].x, corners[3].y - corners[0].y) : 0;
-  const ok = !!corners && markerCount >= 6 && best.score > 5 && blur > 16 && ratio > 0.48 && ratio < 0.88;
+  const ok = !!corners && allCornersMatched && markerCount >= 4 && best.score > 5 && blur > 16 && ratio > 0.48 && ratio < 0.88;
   return {
     ok, markerCount, sharpness: Math.round(blur), orientation: best.angle,
+    cornerMatches, allCornersMatched,
     reason: !corners ? 'Không nhận đủ mốc vuông ở mép phiếu'
+      : !allCornersMatched ? `Canh 4 ô vuông ở góc phiếu · khớp ${cornerMatches.filter(Boolean).length}/4`
       : blur <= 16 ? 'Ảnh chưa đủ nét, giữ máy chắc hơn'
-      : markerCount < 6 ? 'Thiếu mốc căn chỉnh, cần đặt trọn phiếu vào khung'
-      : 'Đã nhận diện phiếu'
+      : markerCount < 4 ? 'Thiếu mốc căn chỉnh, cần đặt trọn phiếu vào khung'
+      : best.score <= 5 || ratio <= 0.48 || ratio >= 0.88 ? 'Phiếu chưa nằm đúng khung, hãy căn chỉnh lại'
+      : 'Đã khớp đủ 4 góc · phiếu sẵn sàng'
   };
 }
 

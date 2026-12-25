@@ -30,6 +30,7 @@ const emptyKey = () => ({ p1: Array(40).fill(''), p2: Array.from({ length: 8 }, 
 let config = defaultConfig();
 let answerKeys = { '0001': emptyKey() };
 let rosterSbd = [];
+let scanContext = { room: '', className: '' };
 let activeCode = '0001';
 let keyTab = 'p1';
 let records = [];
@@ -56,6 +57,9 @@ function loadState() {
     if (saved.config && PRESETS[saved.config.subject]) config = { ...clone(PRESETS[saved.config.subject]), ...saved.config };
     if (saved.answerKeys && typeof saved.answerKeys === 'object') answerKeys = saved.answerKeys;
     rosterSbd = Array.isArray(saved.rosterSbd) ? saved.rosterSbd.filter(x => /^[0-9]{8}$/.test(String(x))) : [];
+    if (saved.scanContext && typeof saved.scanContext === 'object') scanContext = {
+      room: String(saved.scanContext.room || ''), className: String(saved.scanContext.className || '')
+    };
     if (!Object.keys(answerKeys).length) answerKeys = { '0001': emptyKey() };
     activeCode = answerKeys[saved.activeCode] ? saved.activeCode : Object.keys(answerKeys)[0];
     records = Array.isArray(saved.records) ? saved.records : [];
@@ -66,7 +70,7 @@ function loadState() {
 
 function saveState() {
   try {
-    localStorage.setItem(STORE_KEY, JSON.stringify({ config, answerKeys, rosterSbd, activeCode, records }));
+    localStorage.setItem(STORE_KEY, JSON.stringify({ config, answerKeys, rosterSbd, scanContext, activeCode, records }));
   } catch (err) {
     console.warn('Không thể lưu đầy đủ vào localStorage:', err);
     toast('Bộ nhớ trình duyệt gần đầy. Hãy xuất Excel và ảnh để sao lưu.');
@@ -312,12 +316,14 @@ function removeExamCode() {
 }
 
 function keyTemplateRows() {
-  const rows = [['MaDe', 'Loai', 'Cau', 'Y', 'DapAn']];
-  for (const code of Object.keys(answerKeys).sort()) {
-    for (let q = 1; q <= config.p1; q++) rows.push([code, 'P1', q, '', ensureKey(code).p1[q - 1] || '']);
-    for (let q = 1; q <= config.p2; q++) for (let j = 0; j < 4; j++) rows.push([code, 'P2', q, 'abcd'[j], ensureKey(code).p2[q - 1][j] || '']);
-    for (let q = 1; q <= config.p3; q++) rows.push([code, 'P3', q, '', ensureKey(code).p3[q - 1] || '']);
-  }
+  const codes = Object.keys(answerKeys).sort();
+  const rows = [['Phần', 'Câu', ...codes]];
+  for (let q = 1; q <= config.p1; q++) rows.push(['Phần I', q, ...codes.map(code => ensureKey(code).p1[q - 1] || '')]);
+  for (let q = 1; q <= config.p2; q++) rows.push(['Phần II', q, ...codes.map(code => {
+    const values = ensureKey(code).p2[q - 1] || [];
+    return values.every(Boolean) ? values.join('-') : values.map(v => v || '').join('-');
+  })]);
+  for (let q = 1; q <= config.p3; q++) rows.push(['Phần III', q, ...codes.map(code => ensureKey(code).p3[q - 1] || '')]);
   return rows;
 }
 
@@ -325,14 +331,16 @@ function downloadKeyTemplate() {
   if (!window.XLSX) { toast('Không tải được thư viện Excel. Hãy kiểm tra kết nối mạng.'); return; }
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.aoa_to_sheet(keyTemplateRows());
-  ws['!cols'] = [{ wch: 12 }, { wch: 10 }, { wch: 8 }, { wch: 8 }, { wch: 18 }];
+  ws['!cols'] = [{ wch: 14 }, { wch: 8 }, ...Object.keys(answerKeys).map(() => ({ wch: 18 }))];
   XLSX.utils.book_append_sheet(wb, ws, 'DapAn');
   const guide = XLSX.utils.aoa_to_sheet([
     ['HƯỚNG DẪN NHẬP ĐÁP ÁN'],
-    ['MaDe: nhập 4 chữ số; mỗi mã đề có thể lặp lại ở nhiều dòng.'],
-    ['Loai: P1 = chọn A/B/C/D; P2 = Đ/S cho từng ý a,b,c,d; P3 = số trả lời ngắn.'],
-    ['Cau: số thứ tự câu; Y: a/b/c/d cho Phần II; DapAn: nội dung đáp án.'],
-    ['Có thể nhập nhiều mã đề trong cùng một sheet. Không thay đổi tên 5 cột đầu tiên.']
+    ['Cột A: Phần (Phần I, Phần II hoặc Phần III). Cột B: số thứ tự câu.'],
+    ['Từ cột C trở đi: mỗi cột là một mã đề; tiêu đề cột phải là mã đề 4 chữ số.'],
+    ['Phần I: nhập một đáp án A, B, C hoặc D trong mỗi ô.'],
+    ['Phần II: nhập đủ 4 ý theo thứ tự a-b-c-d, ví dụ Đ-S-Đ-S (có thể viết ĐSĐS).'],
+    ['Phần III: nhập số trả lời ngắn, ví dụ 1,25 hoặc -0,5.'],
+    ['Có thể thêm cột mã đề mới ở bên phải. Không thay đổi hai cột đầu: Phần, Câu.']
   ]);
   XLSX.utils.book_append_sheet(wb, guide, 'HuongDan');
   XLSX.writeFile(wb, `Mau_dap_an_${normalizeText(config.subject)}.xlsx`);
@@ -393,6 +401,57 @@ function importWideRows(rows, imported) {
       if (m) { const q = Number(m[1]); if (q >= 1 && q <= 8) key.p2[q - 1]['abcd'.indexOf(m[2])] = normalizeTF(value); recognized = true; continue; }
       m = h.match(/^(?:p3|phan3|iii)cau?(\d+)$/);
       if (m) { const q = Number(m[1]); if (q >= 1 && q <= 6) key.p3[q - 1] = String(value).trim(); recognized = true; }
+    }
+  }
+  return recognized;
+}
+
+function normalizePart(value) {
+  const s = normalizeText(value);
+  if (['p1', 'i', '1', 'phan1', 'phani'].includes(s) || s.includes('phan1')) return 'p1';
+  if (['p2', 'ii', '2', 'phan2', 'phanii'].includes(s) || s.includes('phan2')) return 'p2';
+  if (['p3', 'iii', '3', 'phan3', 'phaniii'].includes(s) || s.includes('phan3')) return 'p3';
+  return '';
+}
+
+function parseFourTF(value) {
+  if (value == null || String(value).trim() === '') return null;
+  const raw = String(value).trim().toUpperCase();
+  let tokens = raw.split(/[\s,;|./\\-]+/).filter(Boolean);
+  if (tokens.length === 1) {
+    const compact = raw.replace(/[\s,;|./\\-]+/g, '');
+    if (compact.length === 4) tokens = Array.from(compact);
+  }
+  if (tokens.length !== 4) return null;
+  const values = tokens.map(normalizeTF);
+  return values.every(v => v === 'Đ' || v === 'S') ? values : null;
+}
+
+function importMatrixRows(matrix, imported) {
+  if (!Array.isArray(matrix) || matrix.length < 2) return false;
+  const header = (matrix[0] || []).map(v => String(v ?? '').trim());
+  if (normalizeText(header[0]) !== 'phan' || normalizeText(header[1]) !== 'cau') return false;
+  const codeColumns = header.map((h, i) => ({ code: normalizeCode(h), index: i }))
+    .filter(x => x.index >= 2 && x.code);
+  if (!codeColumns.length) return false;
+  let recognized = false;
+  for (const row of matrix.slice(1)) {
+    const type = normalizePart(row?.[0]);
+    const question = Number(String(row?.[1] ?? '').match(/\d+/)?.[0]);
+    if (!type || !question || question < 1) continue;
+    for (const column of codeColumns) {
+      const value = row?.[column.index];
+      if (value == null || String(value).trim() === '') continue;
+      const key = imported[column.code] || (imported[column.code] = emptyKey());
+      if (type === 'p1' && question <= 40) {
+        const answer = String(value).trim().toUpperCase();
+        if (/^[ABCD]$/.test(answer)) { key.p1[question - 1] = answer; recognized = true; }
+      } else if (type === 'p2' && question <= 8) {
+        const answers = parseFourTF(value);
+        if (answers) { key.p2[question - 1] = answers; recognized = true; }
+      } else if (type === 'p3' && question <= 6) {
+        key.p3[question - 1] = String(value).trim(); recognized = true;
+      }
     }
   }
   return recognized;
@@ -465,6 +524,9 @@ async function importAnswerExcel(file) {
     let recognized = false;
     for (const name of wb.SheetNames) {
       const ws = wb.Sheets[name];
+      const matrix = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false });
+      recognized = importMatrixRows(matrix, imported) || recognized;
+      if (recognized) continue;
       const rows = XLSX.utils.sheet_to_json(ws, { defval: '', raw: false });
       recognized = importLongRows(rows, imported) || recognized;
       if (!recognized) recognized = importWideRows(rows, imported) || recognized;
@@ -600,10 +662,11 @@ function scoreRecord(record, addRuntimeWarnings = true) {
 function addWarningUnique(arr, value) { if (!arr.includes(value)) arr.push(value); }
 function round2(n) { return Math.round((n + Number.EPSILON) * 100) / 100; }
 
-function resultFromScan(scan, id, filename) {
+function resultFromScan(scan, id, filename, context = {}) {
   const answers = scan.answers || {};
   const record = {
     id, filename, createdAt: new Date().toISOString(),
+    room: String(context.room || ''), className: String(context.className || ''),
     sbd: answers.sbd || '', examCode: answers.examCode || '', scanValid: !!scan.valid,
     p1: answers.p1 || Array(40).fill(null), p1Status: answers.p1Status || [],
     p2: answers.p2 || Array.from({ length: 8 }, () => Array(4).fill(null)), p2Status: answers.p2Status || [],
@@ -625,7 +688,11 @@ async function processPhoto(bitmap, originalBlob, filename, options = {}) {
   try {
     const scan = await askWorker('scan', bitmap);
     const id = options.id || recordId();
-    const record = resultFromScan(scan, id, filename || 'phieu-tlt n.jpg');
+    const previousRecord = records.find(r => r.id === id);
+    const context = options.preserveContext && previousRecord
+      ? { room: previousRecord.room, className: previousRecord.className }
+      : { room: $('scanRoom')?.value.trim() || '', className: $('scanClass')?.value.trim() || '' };
+    const record = resultFromScan(scan, id, filename || 'phieu-tlt n.jpg', context);
     const duplicate = records.find(r => r.id !== id && r.sbd && r.sbd === record.sbd && !record.sbd.includes('?'));
     if (duplicate) {
       addWarningUnique(record.warnings, 'Số báo danh trùng với phiếu đã chấm trong phiên này.');
@@ -674,9 +741,35 @@ function updateQualityUI(result) {
   const el = $('qualityStatus');
   el.classList.toggle('good', !!result.ok);
   el.innerHTML = `<span class="status-dot"></span><span>${escapeHtml(result.reason || (result.ok ? 'Phiếu sẵn sàng' : 'Đang tìm phiếu'))}</span>`;
+  const cornerMatches = Array.isArray(result.cornerMatches) ? result.cornerMatches : [false, false, false, false];
+  document.querySelectorAll('.guide-corner').forEach((node, index) => {
+    node.classList.toggle('matched', !!cornerMatches[index]);
+    node.setAttribute('aria-label', `${['Trên trái', 'Trên phải', 'Dưới phải', 'Dưới trái'][index]} ${cornerMatches[index] ? 'đã khớp' : 'chưa khớp'}`);
+  });
+  $('guideCenter')?.classList.toggle('is-ready', !!result.allCornersMatched);
   $('markerQuality').textContent = result.markerCount ? `${result.markerCount} mốc` : 'Chưa thấy';
   $('sharpnessQuality').textContent = result.sharpness ? `${result.sharpness} ${result.sharpness > 16 ? '· đạt' : '· mờ'}` : 'Chưa có';
-  $('alignQuality').textContent = result.ok ? 'Sẵn sàng' : 'Chờ căn chỉnh';
+  $('alignQuality').textContent = result.allCornersMatched ? (result.ok ? 'Đủ 4 góc · sẵn sàng' : 'Đủ 4 góc · kiểm tra ảnh') : `Khớp ${cornerMatches.filter(Boolean).length}/4 góc`;
+}
+
+function layoutCameraGuide() {
+  const stage = $('cameraStage'), video = $('cameraVideo'), guide = $('cameraGuide');
+  if (!stage || !video || !guide || !video.videoWidth || !video.videoHeight) return;
+  const sw = stage.clientWidth, sh = stage.clientHeight;
+  const scale = Math.min(sw / video.videoWidth, sh / video.videoHeight);
+  const contentW = video.videoWidth * scale, contentH = video.videoHeight * scale;
+  const contentLeft = (sw - contentW) / 2, contentTop = (sh - contentH) / 2;
+  // When the phone is held in landscape, the form is shown sideways in the
+  // raw video frame while the scanner worker rotates it upright.
+  const landscapeFeed = video.videoWidth >= video.videoHeight;
+  const ratio = landscapeFeed ? 2705 / 1863 : 1863 / 2705;
+  guide.classList.toggle('landscape-feed', landscapeFeed);
+  const guideW = Math.min(contentW * 0.90, contentH * 0.90 * ratio);
+  const guideH = guideW / ratio;
+  guide.style.width = `${guideW}px`;
+  guide.style.height = `${guideH}px`;
+  guide.style.left = `${contentLeft + (contentW - guideW) / 2}px`;
+  guide.style.top = `${contentTop + (contentH - guideH) / 2}px`;
 }
 
 async function startCamera() {
@@ -691,6 +784,7 @@ async function startCamera() {
     });
     $('cameraVideo').srcObject = cameraStream;
     await $('cameraVideo').play();
+    layoutCameraGuide();
     $('startCameraBtn').disabled = true; $('stopCameraBtn').disabled = false; $('captureBtn').disabled = false;
     $('cameraSubline').textContent = 'Camera sau đang hoạt động';
     try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); await audioCtx.resume(); } catch (_) {}
@@ -739,6 +833,7 @@ function stopCamera() {
   $('startCameraBtn').disabled = false; $('stopCameraBtn').disabled = true; $('captureBtn').disabled = true;
   $('cameraSubline').textContent = 'Chưa kết nối camera';
   $('qualityStatus').classList.remove('good'); $('qualityStatus').innerHTML = '<span class="status-dot"></span><span>Camera đã đóng</span>';
+  document.querySelectorAll('.guide-corner').forEach(node => node.classList.remove('matched'));
 }
 
 async function captureAndScan(fromAuto = false) {
@@ -791,7 +886,7 @@ async function rescanSavedImages() {
     if (!item.original) continue;
     try {
       const bitmap = await createImageBitmap(item.original);
-      await processPhoto(bitmap, item.original, item.filename || `rescan_${i + 1}.jpg`, { id: item.id });
+      await processPhoto(bitmap, item.original, item.filename || `rescan_${i + 1}.jpg`, { id: item.id, preserveContext: true });
     } catch (err) { console.error(err); }
   }
   toast('Đã chấm lại bộ ảnh gốc.', 3500);
@@ -801,39 +896,84 @@ function playBeep() {
   try {
     audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
     if (audioCtx.state === 'suspended') audioCtx.resume();
-    const notes = [880, 1175, 1568, 1175];
+    const notes = [988, 1318, 1760, 1318, 1760];
     notes.forEach((hz, i) => {
       const osc = audioCtx.createOscillator();
       const gain = audioCtx.createGain();
-      osc.type = 'sine'; osc.frequency.value = hz;
-      gain.gain.setValueAtTime(0.0001, audioCtx.currentTime + i * 0.13);
-      gain.gain.exponentialRampToValueAtTime(0.35, audioCtx.currentTime + i * 0.13 + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + i * 0.13 + 0.11);
+      osc.type = 'triangle'; osc.frequency.value = hz;
+      gain.gain.setValueAtTime(0.0001, audioCtx.currentTime + i * 0.19);
+      gain.gain.exponentialRampToValueAtTime(0.72, audioCtx.currentTime + i * 0.19 + 0.025);
+      gain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + i * 0.19 + 0.17);
       osc.connect(gain); gain.connect(audioCtx.destination);
-      osc.start(audioCtx.currentTime + i * 0.13); osc.stop(audioCtx.currentTime + i * 0.13 + 0.12);
+      osc.start(audioCtx.currentTime + i * 0.19); osc.stop(audioCtx.currentTime + i * 0.19 + 0.18);
     });
   } catch (_) { /* Audio may be blocked until the next user gesture. */ }
+  try {
+    if ('speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+      setTimeout(() => {
+        const spoken = new SpeechSynthesisUtterance('Đã chấm xong. Mời đặt phiếu tiếp theo.');
+        spoken.lang = 'vi-VN'; spoken.rate = 1.02; spoken.volume = 1;
+        window.speechSynthesis.speak(spoken);
+      }, 1050);
+    }
+  } catch (_) { /* Speech synthesis is optional. */ }
+}
+
+function refreshScopeChoices() {
+  const modeEl = $('resultScopeMode'), valueEl = $('resultScopeValue');
+  if (!modeEl || !valueEl) return;
+  const mode = modeEl.value || 'all';
+  const oldValue = valueEl.value || '__all__';
+  const field = mode === 'room' ? 'room' : mode === 'class' ? 'className' : '';
+  const values = field ? [...new Set(records.map(r => String(r[field] || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'vi')) : [];
+  valueEl.innerHTML = `<option value="__all__">${mode === 'room' ? 'Tất cả phòng đã nhập' : mode === 'class' ? 'Tất cả lớp đã nhập' : 'Tất cả'}</option>`
+    + values.map(v => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join('');
+  valueEl.disabled = mode === 'all' || values.length === 0;
+  valueEl.value = values.includes(oldValue) ? oldValue : '__all__';
+}
+
+function getScopedRecords() {
+  const mode = $('resultScopeMode')?.value || 'all';
+  if (mode === 'all') return records;
+  const field = mode === 'room' ? 'room' : 'className';
+  const value = $('resultScopeValue')?.value || '__all__';
+  if (value === '__all__') return records.filter(r => String(r[field] || '').trim());
+  return records.filter(r => String(r[field] || '').trim() === value);
+}
+
+function currentScopeLabel() {
+  const mode = $('resultScopeMode')?.value || 'all';
+  if (mode === 'room') return $('resultScopeValue')?.value === '__all__' ? 'tat_ca_phong' : `phong_${normalizeText($('resultScopeValue')?.value || '')}`;
+  if (mode === 'class') return $('resultScopeValue')?.value === '__all__' ? 'tat_ca_lop' : `lop_${normalizeText($('resultScopeValue')?.value || '')}`;
+  return 'tat_ca';
 }
 
 function updateResultsUI() {
+  refreshScopeChoices();
+  const scoped = getScopedRecords();
   const search = normalizeText($('resultSearch')?.value || '');
-  const filtered = records.filter(r => !search || normalizeText(r.sbd).includes(search) || normalizeText(r.examCode).includes(search));
+  const filtered = scoped.filter(r => !search
+    || normalizeText(r.sbd).includes(search)
+    || normalizeText(r.examCode).includes(search)
+    || normalizeText(r.room).includes(search)
+    || normalizeText(r.className).includes(search));
   $('resultsBody').innerHTML = filtered.length ? filtered.map((r, index) => {
     const warning = r.warnings?.length || r.needsReview;
     const state = warning ? (r.warnings?.some(w => /không nhận|trùng|chưa có đáp án|sai/i.test(w)) ? 'bad' : 'warn') : 'ok';
     const label = warning ? (state === 'bad' ? 'Kiểm tra' : 'Cần rà soát') : 'Đã chấm';
     const p2Direction = config.subject === 'Tin học' && r.p2Direction ? `<small class="p2-direction">${escapeHtml(r.p2Direction)}</small>` : '';
-    return `<tr data-record="${escapeHtml(r.id)}"><td>${records.indexOf(r) + 1}</td><td><b>${escapeHtml(r.sbd || '—')}</b></td><td>${escapeHtml(r.examCode || '—')}</td><td>${r.p1Correct ?? '—'}/${r.p1Available ?? '—'}</td><td>${r.p2Score == null ? '—' : r.p2Score.toFixed(2)}${p2Direction}</td><td>${r.p3Correct ?? '—'}/${r.p3Available ?? '—'}</td><td>${r.score == null ? '—' : `<span class="score-chip">${r.score.toFixed(2)}</span>`}</td><td><span class="status-chip ${state}">${label}</span></td><td><span aria-hidden="true">›</span></td></tr>`;
-  }).join('') : '<tr><td colspan="9" class="table-empty">Chưa có dữ liệu phù hợp.</td></tr>';
+    return `<tr data-record="${escapeHtml(r.id)}"><td>${index + 1}</td><td><b>${escapeHtml(r.sbd || '—')}</b></td><td>${escapeHtml(r.examCode || '—')}</td><td>${escapeHtml(r.room || '—')}</td><td>${escapeHtml(r.className || '—')}</td><td>${r.p1Correct ?? '—'}/${r.p1Available ?? '—'}</td><td>${r.p2Score == null ? '—' : r.p2Score.toFixed(2)}${p2Direction}</td><td>${r.p3Correct ?? '—'}/${r.p3Available ?? '—'}</td><td>${r.score == null ? '—' : `<span class="score-chip">${r.score.toFixed(2)}</span>`}</td><td><span class="status-chip ${state}">${label}</span></td><td><span aria-hidden="true">›</span></td></tr>`;
+  }).join('') : '<tr><td colspan="11" class="table-empty">Chưa có dữ liệu phù hợp.</td></tr>';
   $('resultsBody').querySelectorAll('[data-record]').forEach(tr => tr.addEventListener('click', () => openEdit(tr.dataset.record)));
-  const scored = records.filter(r => Number.isFinite(r.score));
+  const scored = scoped.filter(r => Number.isFinite(r.score));
   const avg = scored.length ? scored.reduce((s, r) => s + r.score, 0) / scored.length : null;
-  $('sumTotal').textContent = records.length;
+  $('sumTotal').textContent = scoped.length;
   $('sumAverage').textContent = avg == null ? '—' : avg.toFixed(2);
   $('sumPass').textContent = scored.filter(r => r.score >= 5).length;
-  $('sumReview').textContent = records.filter(r => r.needsReview).length;
-  $('resultCountTag').textContent = `${records.length} phiếu`;
-  $('tableFootText').textContent = `Hiển thị ${filtered.length}/${records.length} phiếu · Kết quả lưu trên trình duyệt hiện tại.`;
+  $('sumReview').textContent = scoped.filter(r => r.needsReview).length;
+  $('resultCountTag').textContent = `${scoped.length} phiếu`;
+  $('tableFootText').textContent = `Hiển thị ${filtered.length}/${scoped.length} phiếu trong phạm vi đang chọn · Tổng phiên: ${records.length}.`;
   updateScanCounters();
 }
 
@@ -850,6 +990,8 @@ function openEdit(id) {
   let html = `<div class="edit-meta">
     <label>Số báo danh<input class="control" id="editSbd" maxlength="8" value="${escapeHtml(record.sbd || '')}"></label>
     <label>Mã đề<input class="control" id="editCode" maxlength="4" inputmode="numeric" list="editCodeList" value="${escapeHtml(record.examCode || '')}"><datalist id="editCodeList">${Object.keys(answerKeys).sort().map(c => `<option value="${escapeHtml(c)}"></option>`).join('')}</datalist></label>
+    <label>Phòng<input class="control" id="editRoom" maxlength="40" value="${escapeHtml(record.room || '')}"></label>
+    <label>Lớp<input class="control" id="editClass" maxlength="40" value="${escapeHtml(record.className || '')}"></label>
     <label>Điểm hiện tại<input class="control" value="${record.score == null ? 'Chưa tính' : record.score.toFixed(2)}" disabled></label>
   </div>`;
   if (config.p1) {
@@ -885,6 +1027,8 @@ function saveEditedRecord() {
   if (!record) return;
   record.sbd = normalizeSbd($('editSbd').value);
   record.examCode = $('editCode').value.trim();
+  record.room = $('editRoom').value.trim();
+  record.className = $('editClass').value.trim();
   record.p1 = Array(40).fill(null);
   document.querySelectorAll('[data-edit-p1]').forEach(el => { record.p1[Number(el.dataset.editP1)] = el.value || null; });
   record.p2 = Array.from({ length: 8 }, () => Array(4).fill(null));
@@ -902,17 +1046,17 @@ function saveEditedRecord() {
   closeEdit(); toast('Đã lưu chỉnh sửa và tính lại điểm.');
 }
 
-function workbookRows() {
-  const summary = [['STT', 'Mon thi', 'So bao danh', 'Ma de', 'Phan I dung', 'Diem Phan I', 'Diem Phan II', 'Huong_Phan_II', 'Phan III dung', 'Diem Phan III', 'Tong diem', 'Trang thai', 'Ghi chu nghi ngo']];
-  records.forEach((r, i) => summary.push([
-    i + 1, config.subject, r.sbd || '', r.examCode || '', `${r.p1Correct ?? 0}/${r.p1Available ?? 0}`,
+function workbookRows(sourceRecords = getScopedRecords()) {
+  const summary = [['STT', 'Mon thi', 'Phong', 'Lop', 'So bao danh', 'Ma de', 'Phan I dung', 'Diem Phan I', 'Diem Phan II', 'Huong_Phan_II', 'Phan III dung', 'Diem Phan III', 'Tong diem', 'Trang thai', 'Ghi chu nghi ngo']];
+  sourceRecords.forEach((r, i) => summary.push([
+    i + 1, config.subject, r.room || '', r.className || '', r.sbd || '', r.examCode || '', `${r.p1Correct ?? 0}/${r.p1Available ?? 0}`,
     r.p1Score ?? '', r.p2Score ?? '', r.p2Direction || '', `${r.p3Correct ?? 0}/${r.p3Available ?? 0}`, r.p3Score ?? '', r.score ?? '',
     r.needsReview ? 'Can ra soat' : 'Da cham', (r.warnings || []).join(' | ')
   ]));
-  const detailHeader = ['STT', 'SBD', 'MaDe', ...Array.from({ length: config.p1 }, (_, i) => `P1_${i + 1}`), ...Array.from({ length: config.p2 }, (_, i) => ['a','b','c','d'].map(x => `P2_${i + 1}${x}`)).flat(), ...Array.from({ length: config.p3 }, (_, i) => `P3_${i + 1}`), 'Ghi chu'];
+  const detailHeader = ['STT', 'Phong', 'Lop', 'SBD', 'MaDe', ...Array.from({ length: config.p1 }, (_, i) => `P1_${i + 1}`), ...Array.from({ length: config.p2 }, (_, i) => ['a','b','c','d'].map(x => `P2_${i + 1}${x}`)).flat(), ...Array.from({ length: config.p3 }, (_, i) => `P3_${i + 1}`), 'Ghi chu'];
   const detail = [detailHeader];
-  records.forEach((r, i) => {
-    const row = [i + 1, r.sbd || '', r.examCode || ''];
+  sourceRecords.forEach((r, i) => {
+    const row = [i + 1, r.room || '', r.className || '', r.sbd || '', r.examCode || ''];
     for (let q = 0; q < config.p1; q++) row.push(r.p1?.[q] || '');
     for (let q = 0; q < config.p2; q++) for (let j = 0; j < 4; j++) row.push(r.p2?.[q]?.[j] == null ? '' : r.p2[q][j] ? 'D' : 'S');
     for (let q = 0; q < config.p3; q++) row.push(r.p3?.[q] || '');
@@ -924,38 +1068,40 @@ function workbookRows() {
 
 function exportExcel() {
   if (!window.XLSX) { toast('Không tải được thư viện Excel.'); return; }
-  if (!records.length) { toast('Chưa có kết quả để xuất.'); return; }
+  const exportRecords = getScopedRecords();
+  if (!exportRecords.length) { toast('Phạm vi đang chọn chưa có phiếu để xuất.'); return; }
   const wb = XLSX.utils.book_new();
-  const rows = workbookRows();
+  const rows = workbookRows(exportRecords);
   const ws1 = XLSX.utils.aoa_to_sheet(rows.summary);
-  ws1['!cols'] = [6, 28, 16, 10, 14, 13, 13, 24, 14, 13, 12, 16, 58].map(wch => ({ wch }));
+  ws1['!cols'] = [6, 28, 12, 12, 16, 10, 14, 13, 13, 24, 14, 13, 12, 16, 58].map(wch => ({ wch }));
   XLSX.utils.book_append_sheet(wb, ws1, 'Bang diem');
   const ws2 = XLSX.utils.aoa_to_sheet(rows.detail);
   ws2['!cols'] = rows.detail[0].map(() => ({ wch: 12 }));
   XLSX.utils.book_append_sheet(wb, ws2, 'Chi tiet dap an');
-  XLSX.writeFile(wb, `Bang_diem_${normalizeText(config.subject)}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  XLSX.writeFile(wb, `Bang_diem_${normalizeText(config.subject)}_${currentScopeLabel()}_${new Date().toISOString().slice(0, 10)}.xlsx`);
 }
 
 async function exportImages(mode = 'both') {
   if (!window.JSZip) { toast('Không tải được thư viện ZIP.'); return; }
-  if (!records.length) { toast('Chưa có ảnh để xuất.'); return; }
+  const exportRecords = getScopedRecords();
+  if (!exportRecords.length) { toast('Phạm vi đang chọn chưa có ảnh để xuất.'); return; }
   try {
     const zip = new JSZip();
     const folderOriginal = zip.folder('anh_goc');
     const folderOverlay = zip.folder('anh_da_cham');
     let count = 0;
-    for (const record of records) {
+    for (const record of exportRecords) {
       const item = await getImage(record.id);
       if (!item) continue;
-      const base = `${String(count + 1).padStart(4, '0')}_SBD-${record.sbd || 'khong-ro'}_MD-${record.examCode || '????'}`;
+      const base = `${String(count + 1).padStart(4, '0')}_P-${normalizeText(record.room || 'chua-gan')}_L-${normalizeText(record.className || 'chua-gan')}_SBD-${record.sbd || 'khong-ro'}_MD-${record.examCode || '????'}`;
       if ((mode === 'both' || mode === 'original') && item.original) folderOriginal.file(`${base}.${extensionFor(item.original.type)}`, item.original);
       if ((mode === 'both' || mode === 'overlay') && item.overlay) folderOverlay.file(`${base}.${extensionFor(item.overlay.type)}`, item.overlay);
       count++;
     }
-    zip.file('README.txt', `Bo anh phieu TLTN\nMon: ${config.subject}\nSo phieu: ${records.length}\nThu muc anh_goc: anh chup goc.\nThu muc anh_da_cham: anh da can chinh va ve vong mau de doi soat.\n`);
+    zip.file('README.txt', `Bo anh phieu TLTN\nMon: ${config.subject}\nSo phieu trong pham vi xuat: ${exportRecords.length}\nPhan loai xuat: ${currentScopeLabel()}\nThu muc anh_goc: anh chup goc.\nThu muc anh_da_cham: anh da can chinh va ve vong mau de doi soat.\n`);
     const blob = await zip.generateAsync({ type: 'blob' });
-    downloadBlob(blob, `Bo_anh_TLTN_${mode}_${Date.now()}.zip`);
-    toast(`Đã đóng gói ${count} bộ ảnh.`);
+    downloadBlob(blob, `Bo_anh_TLTN_${mode}_${currentScopeLabel()}_${Date.now()}.zip`);
+    toast(`Đã đóng gói ${count} bộ ảnh theo phạm vi đang chọn.`);
   } catch (err) {
     console.error(err); toast('Không xuất được bộ ảnh: ' + err.message);
   }
@@ -1010,6 +1156,16 @@ function wireEvents() {
   $('startCameraBtn').addEventListener('click', startCamera);
   $('stopCameraBtn').addEventListener('click', stopCamera);
   $('captureBtn').addEventListener('click', () => captureAndScan(false));
+  $('autoMode').addEventListener('change', () => {
+    stableSince = 0;
+    if ($('autoMode').checked) {
+      toast('Đã bật tự động chấm. Khi đủ 4 góc và ảnh rõ, app sẽ tự chụp.');
+    } else {
+      toast('Đã tắt tự động chấm. Hãy nhấn “Chụp và chấm” khi đã canh đủ 4 góc.');
+    }
+  });
+  $('scanRoom').addEventListener('input', () => { scanContext.room = $('scanRoom').value; saveState(); });
+  $('scanClass').addEventListener('input', () => { scanContext.className = $('scanClass').value; saveState(); });
   $('imageFiles').addEventListener('change', e => { if (e.target.files.length) processImageFiles(e.target.files); e.target.value = ''; });
   $('batchFiles').addEventListener('change', e => { if (e.target.files.length) processImageFiles(e.target.files); e.target.value = ''; });
   $('rescoreFiles').addEventListener('change', e => { if (e.target.files.length) processImageFiles(e.target.files, true); e.target.value = ''; });
@@ -1020,6 +1176,8 @@ function wireEvents() {
   $('exportOverlaysBtn').addEventListener('click', () => exportImages('overlay'));
   $('clearResultsBtn').addEventListener('click', clearResults);
   $('resultSearch').addEventListener('input', updateResultsUI);
+  $('resultScopeMode').addEventListener('change', () => { $('resultScopeValue').value = '__all__'; updateResultsUI(); });
+  $('resultScopeValue').addEventListener('change', updateResultsUI);
   $('closeEditBtn').addEventListener('click', closeEdit);
   $('cancelEditBtn').addEventListener('click', closeEdit);
   $('saveEditBtn').addEventListener('click', saveEditedRecord);
@@ -1031,6 +1189,8 @@ function wireEvents() {
 
 async function initialize() {
   loadState();
+  $('scanRoom').value = scanContext.room || '';
+  $('scanClass').value = scanContext.className || '';
   fillSubjectSelect();
   updateKeyCodeSelect();
   renderKeyEditor();
@@ -1038,6 +1198,8 @@ async function initialize() {
   wireEvents();
   recalculateAll();
   await restoreLastScan();
+  $('cameraVideo').addEventListener('loadedmetadata', layoutCameraGuide);
+  window.addEventListener('resize', layoutCameraGuide);
   if (!window.isSecureContext && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
     $('cameraSubline').textContent = 'Cần HTTPS để sử dụng camera trên điện thoại';
   }

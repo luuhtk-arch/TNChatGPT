@@ -5,3 +5,34 @@
 .roster-help{font-size:10px;line-height:1.5;color:#83918b;margin:7px 0 9px}.roster-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.roster-actions .button{padding:8px 10px;font-size:10px}.roster-summary{display:block;color:#819089;font-size:9px;line-height:1.45;margin-top:7px}
 
 .p2-direction{display:block;color:#87958f;font-size:8px;line-height:1.2;margin-top:3px;max-width:110px}
+
+/* Camera corner-alignment targets and room/class grouping */
+.camera-guide{position:absolute;transform:none;width:240px;height:350px;border:1px dashed rgba(255,255,255,.7);border-radius:5px;pointer-events:none;box-shadow:0 0 0 9999px rgba(0,0,0,.05)}
+.guide-corner{position:absolute;width:38px;height:38px;border:3px solid #fff!important;border-radius:5px;background:#fff!important;box-shadow:0 1px 9px rgba(0,0,0,.5);transition:background .12s,border-color .12s,box-shadow .12s}
+.guide-corner.tl{left:calc(3.30% - 19px);top:calc(2.70% - 19px);border-width:3px!important}
+.guide-corner.tr{right:calc(3.57% - 19px);top:calc(2.70% - 19px);border-width:3px!important}
+.guide-corner.br{right:calc(3.57% - 19px);bottom:calc(2.68% - 19px);border-width:3px!important}
+.guide-corner.bl{left:calc(3.30% - 19px);bottom:calc(2.68% - 19px);border-width:3px!important}
+/* In a landscape camera stream the portrait sheet is seen sideways. */
+.camera-guide.landscape-feed .guide-corner.tl{left:calc(2.70% - 19px);top:calc(3.30% - 19px)}
+.camera-guide.landscape-feed .guide-corner.tr{right:calc(2.70% - 19px);top:calc(3.30% - 19px)}
+.camera-guide.landscape-feed .guide-corner.br{right:calc(2.70% - 19px);bottom:calc(3.30% - 19px)}
+.camera-guide.landscape-feed .guide-corner.bl{left:calc(2.70% - 19px);bottom:calc(3.30% - 19px)}
+.guide-corner.matched{background:#b7eb35!important;border-color:#b7eb35!important;box-shadow:0 0 0 4px rgba(183,235,53,.22),0 1px 9px rgba(0,0,0,.4)}
+.guide-center{padding:12px 8px;background:rgba(12,25,20,.62);border:1px solid rgba(255,255,255,.28);border-radius:8px;left:50%;right:auto;top:50%;width:min(90%,280px);transform:translate(-50%,-50%)}
+.guide-center span{font-size:12px;line-height:1.45}.guide-center small{font-size:10px;line-height:1.45}.guide-center.is-ready{opacity:0;transition:opacity .2s}
+.scan-context-row{display:grid;grid-template-columns:minmax(120px,1fr) minmax(120px,1fr) minmax(180px,1.4fr);align-items:end;gap:10px;margin:14px 0 12px;padding:12px;background:#f7faf8;border:1px solid #e8efeb;border-radius:10px}
+.scan-context-row label{font-size:10px;color:#607168;font-weight:750}.scan-context-row input{display:block;margin-top:5px}.scan-context-row small{font-size:9px;color:#89968f;line-height:1.5;padding-bottom:10px}
+.result-actions{flex-wrap:wrap}.scope-control{width:142px;height:36px;padding:0 8px}.results-table th:nth-child(4),.results-table th:nth-child(5){text-align:center}.results-table td:nth-child(4),.results-table td:nth-child(5){text-align:center;color:#718078}
+@media(max-width:900px){.scan-context-row{grid-template-columns:1fr 1fr}.scan-context-row small{grid-column:1/-1;padding-bottom:0}}
+@media(max-width:600px){.scan-context-row{grid-template-columns:1fr 1fr;padding:10px;gap:8px}.scan-context-row small{grid-column:1/-1}.scope-control{flex:1;min-width:120px}.guide-corner{width:32px;height:32px}.guide-corner.tl{left:calc(3.30% - 16px);top:calc(2.70% - 16px)}.guide-corner.tr{right:calc(3.57% - 16px);top:calc(2.70% - 16px)}.guide-corner.br{right:calc(3.57% - 16px);bottom:calc(2.68% - 16px)}.guide-corner.bl{left:calc(3.30% - 16px);bottom:calc(2.68% - 16px)}
+.camera-guide.landscape-feed .guide-corner.tl{left:calc(2.70% - 16px);top:calc(3.30% - 16px)}
+.camera-guide.landscape-feed .guide-corner.tr{right:calc(2.70% - 16px);top:calc(3.30% - 16px)}
+.camera-guide.landscape-feed .guide-corner.br{right:calc(2.70% - 16px);bottom:calc(3.30% - 16px)}
+.camera-guide.landscape-feed .guide-corner.bl{left:calc(2.70% - 16px);bottom:calc(3.30% - 16px)}}
+.results-table td:nth-child(9){font-weight:800;color:#193a31}
+.scope-field{display:flex;flex-direction:column;gap:3px;font-size:8px;color:#83918a;font-weight:750}.scope-field .control{width:142px}
+@media(max-width:600px){.scope-field{flex:1;min-width:120px}.scope-field .control{width:100%}}
+.edit-meta{grid-template-columns:repeat(5,minmax(0,1fr))}
+@media(max-width:900px){.edit-meta{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:600px){.edit-meta{grid-template-columns:repeat(2,minmax(0,1fr))}}
