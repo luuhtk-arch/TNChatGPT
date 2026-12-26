@@ -693,3 +693,115 @@ body[data-form-type="BGD-HTK"] .guide-corner.bl{left:calc(3.20% - 28px)!importan
 body.camera-live .camera-head{justify-content:flex-end;}
 body.camera-live .camera-head>div:first-child{display:none!important;}
 body.camera-live #startCameraBtn{display:none!important;}
+
+
+/* V1.17 camera polish:
+   - one live status badge only (the global toast is suppressed while scanning)
+   - status sits around the middle of the preview, away from corner targets
+   - result score temporarily replaces the live status badge
+   - session/subject and room/class controls stay in single compact rows on phones
+*/
+body.camera-live #toast{display:none!important;}
+body.camera-live .camera-overlay-status{
+  left:50%!important;right:auto!important;top:42%!important;bottom:auto!important;
+  transform:translate(-50%,-50%)!important;
+  width:max-content;max-width:min(88%,420px);white-space:normal;
+  padding:9px 14px;font-size:12px;line-height:1.35;text-align:center;
+  justify-content:center;z-index:8;
+  background:rgba(7,20,15,.82);border-color:rgba(255,255,255,.22);
+  box-shadow:0 6px 22px rgba(0,0,0,.28);backdrop-filter:blur(7px);
+}
+body.camera-live.camera-result-visible .camera-overlay-status{
+  opacity:0!important;visibility:hidden!important;pointer-events:none!important;
+}
+body.camera-live .camera-result-banner{z-index:10;}
+@media(max-width:700px){
+  body.camera-live .scan-session-context{
+    top:calc(51px + env(safe-area-inset-top,0px))!important;
+    left:8px!important;right:8px!important;
+    height:36px;min-height:36px;padding:4px 8px!important;
+    display:grid!important;grid-template-columns:minmax(0,1.18fr) minmax(0,1fr)!important;
+    align-items:center;gap:8px!important;overflow:hidden;
+    border-radius:8px;
+  }
+  body.camera-live .scan-session-divider{display:none!important;}
+  body.camera-live .scan-session-item,
+  body.camera-live .scan-session-subject{
+    display:flex!important;flex-direction:row!important;align-items:center;
+    gap:5px!important;min-width:0;max-width:100%;overflow:hidden;white-space:nowrap;
+  }
+  body.camera-live .scan-session-label{
+    display:inline-flex!important;flex:0 0 auto;margin:0!important;
+    font-size:8px!important;letter-spacing:.02em!important;white-space:nowrap;
+  }
+  body.camera-live .scan-session-item b{
+    display:block;flex:1 1 auto;min-width:0;overflow:hidden;
+    text-overflow:ellipsis;white-space:nowrap;font-size:10px!important;line-height:1.2;
+  }
+  body.camera-live .scan-session-subject small{
+    display:inline-block!important;flex:0 1 auto;min-width:0;max-width:72px;
+    margin:0 0 0 2px!important;overflow:hidden;text-overflow:ellipsis;
+    white-space:nowrap;font-size:8px!important;line-height:1.2;
+  }
+  body.camera-live .scan-context-row{
+    top:calc(92px + env(safe-area-inset-top,0px))!important;
+    left:8px!important;right:8px!important;
+    display:grid!important;grid-template-columns:minmax(0,.95fr) minmax(0,1.05fr)!important;
+    align-items:center;gap:7px!important;padding:0!important;margin:0!important;
+    min-height:32px;height:32px;overflow:hidden;
+  }
+  body.camera-live .scan-context-row label{
+    display:grid!important;grid-template-columns:max-content minmax(0,1fr);
+    align-items:center;gap:5px!important;min-width:0;white-space:nowrap;
+    font-size:8px!important;line-height:1.1;
+  }
+  body.camera-live .scan-context-row select,
+  body.camera-live .scan-context-row input:not([type="hidden"]){
+    display:block;width:100%;min-width:0;height:30px!important;min-height:30px;
+    margin:0!important;padding:0 7px!important;font-size:11px!important;
+    line-height:1.1;border-radius:7px;
+  }
+  body.camera-live .camera-stage{
+    top:calc(132px + env(safe-area-inset-top,0px))!important;
+  }
+  body.camera-live .camera-overlay-status{
+    left:50%!important;top:42%!important;bottom:auto!important;
+    max-width:calc(100% - 28px);padding:8px 12px;font-size:11px;
+  }
+  body.camera-live .camera-result-banner{width:min(88%,390px);}
+}
+
+/* V1.18: collapsed answer bank and home-screen installation affordance. */
+.brand-mark{overflow:hidden;}
+.brand-mark img{display:block;width:100%;height:100%;object-fit:cover;border-radius:inherit;}
+.install-app-btn{min-height:36px;padding:8px 11px;font-size:11px;}
+.install-app-btn[hidden]{display:none!important;}
+.answer-details{width:100%;}
+.answer-details-summary{display:flex;align-items:center;justify-content:space-between;gap:14px;list-style:none;cursor:pointer;min-width:0;padding:3px 2px;}
+.answer-details-summary::-webkit-details-marker{display:none;}
+.answer-summary-copy{display:flex;flex-direction:column;gap:4px;min-width:0;}
+.answer-summary-copy .panel-kicker{font-size:10px;}
+.answer-summary-copy strong{font-size:15px;line-height:1.25;color:#1b3930;}
+.answer-summary-copy strong span{color:var(--green);font-variant-numeric:tabular-nums;}
+.answer-summary-copy small{font-size:10px;line-height:1.35;color:#7b8c83;white-space:normal;}
+.answer-details-action{display:inline-flex;align-items:center;justify-content:center;gap:9px;flex:0 0 auto;min-height:42px;padding:9px 13px;border:1px solid #cfe1d5;border-radius:10px;background:#eff7f2;color:#17684f;font-size:12px;font-weight:850;white-space:nowrap;}
+.answer-close-label{display:none;}
+.answer-chevron{font-size:17px;line-height:1;transition:transform .18s ease;}
+.answer-details[open] .answer-open-label{display:none;}
+.answer-details[open] .answer-close-label{display:inline;}
+.answer-details[open] .answer-chevron{transform:rotate(180deg);}
+.answer-details[open] .answer-details-summary{padding-bottom:12px;border-bottom:1px solid #edf1ef;}
+.answer-details-body{padding-top:15px;}
+@media(max-width:700px){
+  body:not(.camera-live) .topbar-right{gap:5px;}
+  body:not(.camera-live) .install-app-btn{min-height:36px;padding:7px 9px;font-size:10px;}
+  body:not(.camera-live) .answer-details-summary{gap:8px;}
+  body:not(.camera-live) .answer-summary-copy strong{font-size:15px;}
+  body:not(.camera-live) .answer-summary-copy small{font-size:10px;max-width:52vw;}
+  body:not(.camera-live) .answer-details-action{min-height:42px;padding:8px 10px;font-size:11px;gap:5px;}
+  body:not(.camera-live) .answer-details-body{padding-top:12px;}
+}
+@media(max-width:360px){
+  body:not(.camera-live) .answer-summary-copy small{max-width:46vw;}
+  body:not(.camera-live) .answer-details-action{font-size:10px;padding:7px 8px;}
+}

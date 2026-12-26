@@ -671,9 +671,12 @@ function updateKeyCompleteness() {
   const filledP3 = key.p3.slice(0, config.p3).filter(v => parseDecimal(v) != null).length;
   const total = config.p1 + config.p2 * 4 + config.p3;
   const done = filledP1 + filledP2 + filledP3;
-  $('keyCompleteness').textContent = total
+  const completeness = total
     ? `Đã nhập ${done}/${total} ý · P.I ${filledP1}/${config.p1} · P.II ${filledP2}/${config.p2 * 4} · P.III ${filledP3}/${config.p3}`
     : 'Môn này không sử dụng phần câu hỏi nào trên phiếu';
+  $('keyCompleteness').textContent = completeness;
+  const summary = $('keyCompletenessSummary');
+  if (summary) summary.textContent = completeness;
 }
 
 function changeKeyCode(code) {
@@ -1211,6 +1214,7 @@ function hideCameraResultBanner() {
   cameraResultTimer = null;
   const banner = $('cameraResultBanner');
   if (banner) banner.hidden = true;
+  document.body.classList.remove('camera-result-visible');
 }
 
 function formatCameraScore(value) {
@@ -1236,11 +1240,15 @@ function showCameraResultBanner(record) {
     part('Phần III', record.p3Score, cfg.p3)
   ].join('  ·  ');
   banner.hidden = false;
+  document.body.classList.add('camera-result-visible');
   banner.classList.remove('is-visible');
   requestAnimationFrame(() => banner.classList.add('is-visible'));
   cameraResultTimer = setTimeout(() => {
     banner.classList.remove('is-visible');
-    setTimeout(() => { if (banner) banner.hidden = true; }, 240);
+    setTimeout(() => {
+      if (banner) banner.hidden = true;
+      document.body.classList.remove('camera-result-visible');
+    }, 240);
   }, 3600);
 }
 
@@ -2063,4 +2071,47 @@ async function initialize() {
   }
 }
 
+let deferredInstallPrompt = null;
+function setupPWAInstall() {
+  const installButton = $('installAppBtn');
+  if ('serviceWorker' in navigator && window.isSecureContext) {
+    navigator.serviceWorker.register('./sw.js').catch(err => console.warn('Không đăng ký được service worker:', err));
+  }
+  if (!installButton) return;
+  const isHandheld = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+  const alreadyStandalone = window.matchMedia?.('(display-mode: standalone)').matches || window.navigator.standalone === true;
+  // Keep an install/help action visible on phones. If the browser does not
+  // expose beforeinstallprompt (e.g. iOS Safari), clicking explains the manual path.
+  if (isHandheld && !alreadyStandalone) installButton.hidden = false;
+  window.addEventListener('beforeinstallprompt', event => {
+    event.preventDefault();
+    deferredInstallPrompt = event;
+    installButton.hidden = false;
+  });
+  installButton.addEventListener('click', async () => {
+    if (!deferredInstallPrompt) {
+      toast('Mở menu trình duyệt rồi chọn “Cài đặt ứng dụng” hoặc “Thêm vào màn hình chính”.');
+      return;
+    }
+    deferredInstallPrompt.prompt();
+    try {
+      const choice = await deferredInstallPrompt.userChoice;
+      if (choice?.outcome === 'accepted') toast('Đã bắt đầu cài TVL-OMR lên màn hình chính.');
+    } catch (err) {
+      console.warn('Install prompt:', err);
+    }
+    deferredInstallPrompt = null;
+    installButton.hidden = true;
+  });
+  window.addEventListener('appinstalled', () => {
+    installButton.hidden = true;
+    deferredInstallPrompt = null;
+    toast('TVL-OMR đã được cài đặt.');
+  });
+  if (window.matchMedia?.('(display-mode: standalone)').matches || window.navigator.standalone === true) {
+    installButton.hidden = true;
+  }
+}
+
 initialize();
+setupPWAInstall();
