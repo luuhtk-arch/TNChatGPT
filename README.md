@@ -1,4 +1,39 @@
-# TVL-OMR – Phiên bản V1.8
+# TVL-OMR – Phiên bản V1.10
+
+## Thay đổi V1.10
+- Bỏ phần điểm tối đa dạng "/10,00" khỏi tổng điểm được ghi trực tiếp trên ảnh phiếu đã chấm; dòng tổng điểm chỉ còn giá trị điểm thực tế, vẫn màu đỏ và cỡ chữ lớn.
+- Bỏ phần "/điểm tối đa" khỏi thẻ điểm của mục Phiếu vừa chấm để cách hiển thị thống nhất.
+- Điểm tối đa vẫn được giữ nguyên trong dữ liệu chấm và file Excel; không thay đổi cách tính điểm, điểm từng phần I/II/III hoặc cấu trúc phiên làm việc.
+- Giữ nguyên vị trí tổng điểm ở phía trên và điểm từng phần ở dòng bên dưới trong ô "Điểm" của phiếu.
+
+## Kiểm tra V1.10
+- Kiểm tra cú pháp JavaScript của `app.js` và `scanner.worker.js`.
+- Kiểm tra hàm vẽ overlay chỉ ghi tổng điểm, không nối chuỗi điểm tối đa.
+- Kiểm tra thẻ Phiếu vừa chấm không còn hậu tố "/điểm tối đa".
+- Kiểm tra `maxScore` vẫn được giữ trong bản ghi và dữ liệu xuất Excel.
+- Chưa kiểm thử trực tiếp trên điện thoại vật lý.
+
+---
+
+# TVL-OMR – Phiên bản V1.9
+
+## Thay đổi V1.9
+- Bổ sung bảng điểm trực tiếp lên ảnh phiếu đã chấm, đặt gọn bên trong vùng trống của ô "Điểm" ở góc trên bên trái; không che khu vực chữ ký cán bộ coi thi.
+- Tổng điểm được đặt ở dòng trên, màu đỏ, cỡ chữ lớn nhất; hiển thị dạng `điểm đạt / điểm tối đa`. Bên dưới hiển thị điểm Phần I, II, III trên một dòng để vừa chiều rộng của ô điểm.
+- Bên dưới hiển thị riêng điểm Phần I, Phần II và Phần III; các phần không áp dụng hiển thị dấu gạch ngang.
+- Ảnh overlay được cập nhật ngay sau khi chấm; xem lại ảnh từ bảng kết quả, duyệt phiếu trước/sau và xuất bộ ảnh đều có bảng điểm.
+- Khi giáo viên sửa đáp án hoặc thông tin phiếu và lưu lại, điểm từng phần/tổng điểm được tính lại và bảng điểm trên ảnh được cập nhật theo.
+- Không thay đổi hình học phiếu, camera, thuật toán nhận dạng ô tô, quy tắc tính điểm hay màu X tím của đáp án sai.
+
+## Kiểm tra V1.9
+- Kiểm tra cú pháp JavaScript của `app.js` và `scanner.worker.js`.
+- Kiểm tra điểm từng phần lấy trực tiếp từ `p1Score`, `p2Score`, `p3Score`; tổng điểm và điểm tối đa lấy từ `score` và `maxScore` sau `scoreRecord()`.
+- Kiểm tra ảnh mới, ảnh xem lại, ảnh sửa kết quả và ảnh xuất ZIP đều được chèn bảng điểm.
+- Kiểm tra vùng ghi điểm chỉ nằm trong ô trống "Điểm" của mẫu TLTN; bỏ qua ảnh không đúng tỷ lệ mẫu để tránh ghi đè sai vùng.
+- Chưa kiểm thử trực tiếp trên điện thoại vật lý hoặc bộ ảnh phiếu thật đa dạng.
+
+---
+
 
 ## Thay đổi V1.8
 - Bỏ tiêu đề hướng dẫn “Đưa phiếu vào khung camera” và đoạn mô tả dài “Đặt trọn phiếu vào vùng camera…” ở màn Chấm bài để giảm phần chữ chiếm diện tích.

@@ -320,6 +320,82 @@ async function getImage(id) {
   });
 }
 
+// Add a score summary in the blank "Điểm" box at the upper-left of the
+// supplied TLTN form. The source overlay is already perspective-corrected
+// (1100 x 1598); all coordinates below are scaled proportionally so the same
+// function also works if a future template renderer changes output size.
+function overlayScoreText(value, notApplicable = false) {
+  if (notApplicable) return '—';
+  if (value == null || !Number.isFinite(Number(value))) return '—';
+  return Number(value).toFixed(2).replace('.', ',');
+}
+
+async function addScoreSummaryOverlay(sourceBlob, record) {
+  if (!sourceBlob || !record || record.scanValid === false) return sourceBlob;
+  let bitmap;
+  try { bitmap = await createImageBitmap(sourceBlob); }
+  catch (error) { console.warn('Không thể tạo ảnh để ghi điểm lên overlay:', error); return sourceBlob; }
+
+  try {
+    const width = bitmap.width, height = bitmap.height;
+    const ratio = width / Math.max(1, height);
+    // The score-box coordinates belong to the supplied portrait answer-sheet
+    // template. Do not paint over unrelated uploaded images or source photos.
+    if (ratio < 0.64 || ratio > 0.73) return sourceBlob;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width; canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return sourceBlob;
+    ctx.drawImage(bitmap, 0, 0, width, height);
+
+    const sx = width / 1100, sy = height / 1598;
+    const x = 63 * sx, y = 198 * sy, boxW = 214 * sx, boxH = 80 * sy;
+    const cx = x + boxW / 2;
+    const cfg = getRecordConfig(record);
+    const total = overlayScoreText(record.score);
+    const p1 = overlayScoreText(record.p1Score, Number(cfg.p1) === 0);
+    const p2 = overlayScoreText(record.p2Score, Number(cfg.p2) === 0);
+    const p3 = overlayScoreText(record.p3Score, Number(cfg.p3) === 0);
+    const red = '#c62828';
+
+    // Clear only the blank score-writing area on the printed form, preserving
+    // its surrounding borders and the printed "Điểm" heading above it.
+    ctx.save();
+    ctx.fillStyle = 'rgba(255,255,255,0.97)';
+    ctx.fillRect(x, y, boxW, boxH);
+    ctx.strokeStyle = 'rgba(198,40,40,0.55)';
+    ctx.lineWidth = Math.max(1, 1.15 * Math.min(sx, sy));
+    ctx.strokeRect(x + 1 * sx, y + 1 * sy, boxW - 2 * sx, boxH - 2 * sy);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = red;
+
+    const fitText = (text, centerX, centerY, maxWidth, baseSize, weight = 800) => {
+      let size = baseSize;
+      ctx.font = `${weight} ${size}px Arial, sans-serif`;
+      while (ctx.measureText(text).width > maxWidth && size > 8) {
+        size -= 1;
+        ctx.font = `${weight} ${size}px Arial, sans-serif`;
+      }
+      ctx.fillText(text, centerX, centerY, maxWidth);
+    };
+
+    fitText('TỔNG ĐIỂM', cx, y + 11 * sy, boxW - 12 * sx, 10.5 * sy, 900);
+    fitText(total, cx, y + 38 * sy, boxW - 12 * sx, 27 * sy, 900);
+    fitText(`I: ${p1}   II: ${p2}   III: ${p3}`, cx, y + 68 * sy, boxW - 12 * sx, 10.5 * sy, 800);
+    ctx.restore();
+
+    const output = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    return output || sourceBlob;
+  } catch (error) {
+    console.warn('Không thể chèn điểm lên ảnh phiếu:', error);
+    return sourceBlob;
+  } finally {
+    bitmap.close?.();
+  }
+}
+
 async function getAllImages() {
   const db = await openDB();
   return new Promise((resolve, reject) => {
@@ -998,7 +1074,8 @@ async function processPhoto(bitmap, originalBlob, filename, options = {}) {
     record.originalHash = await fingerprintBlob(originalBlob);
     record.sheetSignature = buildSheetSignature(record);
     applyIdentityReviewStatus(record, record.warnings, getActiveSession()?.rosterSbd || rosterSbd, !/^\d{4}$/.test(String(record.examCode || '')) || !Object.prototype.hasOwnProperty.call(getActiveSession()?.answerKeys || answerKeys, normalizeCode(record.examCode)));
-    const overlayBlob = scan.overlayBlob || scan.warpedBlob || originalBlob;
+    const baseOverlayBlob = scan.overlayBlob || scan.warpedBlob || originalBlob;
+    const overlayBlob = await addScoreSummaryOverlay(baseOverlayBlob, record);
     await putImage(id, originalBlob, overlayBlob, scan.warpedBlob || null, filename || 'phieu.jpg');
     const previousIndex = records.findIndex(r => r.id === id);
     if (previousIndex >= 0) records[previousIndex] = record;
@@ -1038,7 +1115,9 @@ async function navigateLastScan(direction) {
   if (!next) return;
   try {
     const image = await getImage(next.id);
-    const blob = image?.overlay || image?.warped || image?.original || null;
+    const baseBlob = image?.overlay || image?.warped || image?.original || null;
+    const blob = await addScoreSummaryOverlay(baseBlob, next);
+    if (image && blob && blob !== baseBlob) await putImage(next.id, image.original, blob, image.warped, image.filename);
     await renderLastScan(next, blob);
   } catch (error) {
     console.error(error);
@@ -1066,7 +1145,6 @@ async function renderLastScan(record, blob) {
   const scoreText = Number.isFinite(Number(record.score)) && record.score != null
     ? Number(record.score).toFixed(2)
     : '—';
-  const maxScore = Number.isFinite(Number(record.maxScore)) ? Number(record.maxScore).toFixed(2) : '10.00';
   const imageMarkup = url
     ? `<img alt="Ảnh phiếu đã chấm" src="${url}" data-object-url="${url}">`
     : '<div class="last-scan-no-image">Không còn ảnh lưu cho phiếu này</div>';
@@ -1081,7 +1159,7 @@ async function renderLastScan(record, blob) {
     <div class="last-scan-meta">
       <div class="last-scan-meta-item"><small>SBD</small><b>${escapeHtml(record.sbd || '—')}</b></div>
       <div class="last-scan-meta-item"><small>MÃ ĐỀ</small><b>${escapeHtml(record.examCode || '—')}</b></div>
-      <div class="last-scan-meta-item last-scan-score"><small>ĐIỂM</small><b>${scoreText}</b><em>/${maxScore}</em></div>
+      <div class="last-scan-meta-item last-scan-score"><small>ĐIỂM</small><b>${scoreText}</b></div>
     </div>
     <button class="button button-primary last-scan-edit" id="editLastScanBtn" type="button">Sửa kết quả phiếu này</button>`;
 
@@ -1418,8 +1496,10 @@ async function viewScannedImage(recordId) {
   if (!record) { toast('Không tìm thấy phiếu được chọn.'); return; }
   try {
     const item = await getImage(recordId);
-    const blob = item?.overlay || item?.warped || item?.original;
-    if (!blob) { toast('Phiếu này không còn ảnh lưu trong bộ nhớ.'); return; }
+    const baseBlob = item?.overlay || item?.warped || item?.original;
+    if (!baseBlob) { toast('Phiếu này không còn ảnh lưu trong bộ nhớ.'); return; }
+    const blob = await addScoreSummaryOverlay(baseBlob, record);
+    if (item && blob !== baseBlob) await putImage(recordId, item.original, blob, item.warped, item.filename);
     const view = $('resultImageModal');
     const img = $('resultImagePreview');
     const title = $('resultImageTitle');
@@ -1496,7 +1576,7 @@ function closeEdit() {
   $('editModal').classList.remove('show'); $('editModal').setAttribute('aria-hidden', 'true'); currentEditId = null;
 }
 
-function saveEditedRecord() {
+async function saveEditedRecord() {
   const record = records.find(r => r.id === currentEditId);
   if (!record) return;
   const recordConfig = getRecordConfig(record);
@@ -1518,7 +1598,17 @@ function saveEditedRecord() {
   record.sheetSignature = buildSheetSignature(record);
   record.baseWarnings = (record.baseWarnings || []).filter(w => !/cần xác nhận lại|cần xác nhận Đúng\/Sai|cần xác nhận đáp án ngắn|Số báo danh|Mã đề|Phần I câu|Phần II câu|Phần III câu/.test(w));
   recalculateAll();
-  getImage(record.id).then(item => item?.overlay && renderLastScan(record, item.overlay)).catch(() => {});
+  try {
+    const item = await getImage(record.id);
+    const baseBlob = item?.overlay || item?.warped || item?.original || null;
+    if (item && baseBlob) {
+      const updatedOverlay = await addScoreSummaryOverlay(baseBlob, record);
+      await putImage(record.id, item.original, updatedOverlay, item.warped, item.filename);
+      await renderLastScan(record, updatedOverlay);
+    }
+  } catch (error) {
+    console.error('Không cập nhật được điểm trên ảnh overlay:', error);
+  }
   closeEdit(); toast('Đã lưu chỉnh sửa và tính lại điểm.');
 }
 
@@ -1586,7 +1676,14 @@ async function exportImages(mode = 'both') {
       if (!item) continue;
       const base = `${String(count + 1).padStart(4, '0')}_SES-${normalizeText(sessionName(record.sessionId))}_M-${normalizeText(record.subject || '')}_P-${normalizeText(record.room || 'chua-gan')}_L-${normalizeText(record.className || 'chua-gan')}_SBD-${record.sbd || 'khong-ro'}_MD-${record.examCode || '????'}`;
       if ((mode === 'both' || mode === 'original') && item.original) folderOriginal.file(`${base}.${extensionFor(item.original.type)}`, item.original);
-      if ((mode === 'both' || mode === 'overlay') && item.overlay) folderOverlay.file(`${base}.${extensionFor(item.overlay.type)}`, item.overlay);
+      if (mode === 'both' || mode === 'overlay') {
+        const sourceOverlay = item.overlay || item.warped || item.original;
+        if (sourceOverlay) {
+          const withScore = await addScoreSummaryOverlay(sourceOverlay, record);
+          folderOverlay.file(`${base}.${extensionFor(withScore.type || 'image/png')}`, withScore);
+          if (withScore !== item.overlay && item.overlay) await putImage(record.id, item.original, withScore, item.warped, item.filename);
+        }
+      }
       count++;
     }
     zip.file('README.txt', `Bo anh phieu TLTN\nPhien: ${[...new Set(exportRecords.map(r => sessionName(r.sessionId)))].join(', ')}\nMon: ${[...new Set(exportRecords.map(r => r.subject || ''))].join(', ')}\nSo phieu trong pham vi xuat: ${exportRecords.length}\nPhan loai xuat: ${currentScopeLabel()}\nThu muc anh_goc: anh chup goc.\nThu muc anh_da_cham: anh da can chinh va ve vong mau de doi soat.\n`);
