@@ -55,6 +55,7 @@ let audioCtx = null;
 let toastTimer = null;
 let resultImageObjectUrl = null;
 let lastScanRecordId = null;
+let cameraResultTimer = null;
 // BGD-HTK uses a single consecutive-frame motion comparison. No 2-second
 // hold timer and no 3-check counter. BGD-TVL keeps its original capture path.
 const HTK_MOTION_THRESHOLD_PX = 2.4;
@@ -1205,9 +1206,48 @@ function resultFromScan(scan, id, filename, context = {}) {
 
 function recordId() { return `OMR-${Date.now()}-${Math.floor(Math.random() * 9000 + 1000)}`; }
 
+function hideCameraResultBanner() {
+  clearTimeout(cameraResultTimer);
+  cameraResultTimer = null;
+  const banner = $('cameraResultBanner');
+  if (banner) banner.hidden = true;
+}
+
+function formatCameraScore(value) {
+  return Number.isFinite(Number(value)) && value != null
+    ? Number(value).toFixed(2).replace('.', ',')
+    : '—';
+}
+
+function showCameraResultBanner(record) {
+  if (!cameraStream || !document.body.classList.contains('camera-live')) return;
+  const banner = $('cameraResultBanner');
+  if (!banner) return;
+  clearTimeout(cameraResultTimer);
+  const scored = record.score != null && Number.isFinite(Number(record.score));
+  $('cameraResultKicker').textContent = scored ? 'ĐÃ CHẤM XONG' : 'ĐÃ LƯU PHIẾU';
+  $('cameraResultTotal').textContent = scored ? formatCameraScore(record.score) : '—';
+  $('cameraResultUnit').textContent = scored ? 'ĐIỂM' : 'CHƯA TÍNH ĐIỂM';
+  const cfg = getRecordConfig(record);
+  const part = (label, value, count) => Number(count) > 0 ? `${label}: ${formatCameraScore(value)}` : `${label}: —`;
+  $('cameraResultParts').textContent = [
+    part('Phần I', record.p1Score, cfg.p1),
+    part('Phần II', record.p2Score, cfg.p2),
+    part('Phần III', record.p3Score, cfg.p3)
+  ].join('  ·  ');
+  banner.hidden = false;
+  banner.classList.remove('is-visible');
+  requestAnimationFrame(() => banner.classList.add('is-visible'));
+  cameraResultTimer = setTimeout(() => {
+    banner.classList.remove('is-visible');
+    setTimeout(() => { if (banner) banner.hidden = true; }, 240);
+  }, 3600);
+}
+
 async function processPhoto(bitmap, originalBlob, filename, options = {}) {
   if (scanBusy) { bitmap.close?.(); toast('Đang xử lý phiếu trước.'); return null; }
   scanBusy = true;
+  hideCameraResultBanner();
   $('qualityStatus').innerHTML = '<span class="status-dot"></span><span>Đang căn chỉnh và đọc ô…</span>';
   try {
     const id = options.id || recordId();
@@ -1242,6 +1282,7 @@ async function processPhoto(bitmap, originalBlob, filename, options = {}) {
     recalculateAll(); updateScanCounters(); await renderLastScan(records.find(r => r.id === id) || record, overlayBlob);
     $('qualityStatus').classList.add('good');
     $('qualityStatus').innerHTML = '<span class="status-dot"></span><span>Đã chấm xong · nhấc phiếu để tiếp tục</span>';
+    showCameraResultBanner(record);
     playBeep();
     toast(record.score == null ? (record.needsReview ? `Đã lưu ảnh ${filename || ''}; kiểm tra thông tin phiếu.` : `Đã lưu ảnh ${filename || ''}; chưa đủ dữ liệu để tính điểm.`) : `Đã chấm ${record.sbd || 'chưa rõ SBD'} · ${record.score.toFixed(2)} điểm${record.needsReview ? ` · ${reviewStatusLabel(record)}` : ''}.`);
     return record;
@@ -1493,6 +1534,7 @@ function stopCamera() {
   if (cameraStream) cameraStream.getTracks().forEach(t => t.stop());
   cameraStream = null;
   resetHTKStability();
+  hideCameraResultBanner();
   document.body.classList.remove('camera-live');
   const video = $('cameraVideo');
   video.pause();

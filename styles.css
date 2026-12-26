@@ -641,3 +641,55 @@ body[data-form-type="BGD-HTK"] .guide-corner.bl{left:calc(3.20% - 28px)!importan
 .active-form-field{display:grid;gap:6px;margin:0 0 12px;font-size:12px;font-weight:750;color:#52685e;}
 .active-form-field .control{width:100%;min-height:42px;font-size:15px;font-weight:700;border:1px solid #c9ded2;background:#fff;border-radius:9px;padding:8px 11px;color:#174d3d;}
 @media(max-width:640px){.active-form-field{font-size:13px;margin-bottom:10px}.active-form-field .control{min-height:46px;font-size:16px}}
+
+/* V1.16 camera UX: move guidance above the lower alignment targets and show
+   a high-contrast score confirmation in the center of the live preview. */
+.camera-overlay-status{
+  left:50%;top:12px;bottom:auto;transform:translateX(-50%);z-index:8;
+  max-width:calc(100% - 24px);width:max-content;white-space:normal;
+  justify-content:center;text-align:center;line-height:1.35;
+}
+.camera-result-banner[hidden]{display:none!important;}
+.camera-result-banner{
+  position:absolute;z-index:9;left:50%;top:50%;
+  width:min(88%,440px);transform:translate(-50%,-46%) scale(.96);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:4px;padding:17px 20px 15px;border-radius:18px;
+  color:#fff;text-align:center;
+  background:linear-gradient(145deg,rgba(8,35,25,.94),rgba(12,23,20,.92));
+  border:2px solid rgba(183,235,53,.88);
+  box-shadow:0 14px 46px rgba(0,0,0,.48),0 0 0 5px rgba(183,235,53,.15);
+  opacity:0;transition:opacity .22s ease,transform .22s ease;
+  pointer-events:none;backdrop-filter:blur(8px);
+}
+.camera-result-banner.is-visible{opacity:1;transform:translate(-50%,-50%) scale(1);}
+.camera-result-kicker{font-size:clamp(11px,2.5vw,14px);font-weight:900;letter-spacing:.13em;color:#e7f5d0;}
+.camera-result-total{font-size:clamp(48px,10vw,76px);line-height:1.02;font-weight:1000;letter-spacing:-.055em;color:#d7ff55;text-shadow:0 2px 14px rgba(183,235,53,.3);font-variant-numeric:tabular-nums;}
+.camera-result-unit{font-size:clamp(10px,2.2vw,13px);font-weight:900;letter-spacing:.2em;color:#fff;}
+.camera-result-parts{margin-top:7px;padding-top:8px;width:100%;border-top:1px solid rgba(255,255,255,.22);font-size:clamp(10px,2.3vw,13px);font-weight:750;line-height:1.45;color:#fff;}
+@media(max-width:700px){
+  body.camera-live .camera-head{justify-content:flex-end;pointer-events:none;}
+  body.camera-live .camera-head>div:first-child{display:none!important;}
+  body.camera-live .camera-head-actions{pointer-events:auto;}
+  body.camera-live .switch-label{font-size:12px;padding:7px 9px;border-radius:999px;background:rgba(0,0,0,.38);backdrop-filter:blur(7px);}
+  body.camera-live .camera-overlay-status{
+    left:50%;top:9px;bottom:auto;transform:translateX(-50%);
+    width:max-content;max-width:calc(100% - 24px);font-size:11px;
+    padding:8px 12px;line-height:1.35;
+  }
+  body.camera-live .camera-result-banner{width:min(88%,390px);padding:16px 16px 14px;border-radius:16px;}
+  body.camera-live .camera-result-total{font-size:clamp(52px,15vw,74px);}
+  body.camera-live .camera-result-parts{font-size:clamp(10px,3vw,13px);}
+  body.camera-live #toast{
+    left:50%;top:calc(196px + env(safe-area-inset-top,0px));bottom:auto;
+    max-width:calc(100vw - 28px);z-index:95;
+    transform:translate(-50%,-12px);text-align:center;
+  }
+  body.camera-live #toast.show{transform:translate(-50%,0);}
+}
+
+/* In live scanning mode, retain only the automatic-scoring toggle in the
+   camera header on both desktop and mobile; session/group controls remain. */
+body.camera-live .camera-head{justify-content:flex-end;}
+body.camera-live .camera-head>div:first-child{display:none!important;}
+body.camera-live #startCameraBtn{display:none!important;}

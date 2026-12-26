@@ -1,35 +1,46 @@
-# TVL-OMR V1.15
+# TVL-OMR V1.16
 
-## Cập nhật điều kiện chụp tự động BGD-HTK
+## Nâng cấp giao diện camera khi chấm bài
 
-Bản V1.15 chỉ thay đổi điều kiện camera dành cho **Phiếu BGD-HTK**. Bộ nhận dạng hình học, điều kiện chụp và thuật toán chấm **BGD-TVL giữ nguyên**.
+Bản V1.16 chỉ thay đổi phần trình bày và thông báo trong giao diện camera; giữ nguyên bộ nhận dạng BGD-TVL, BGD-HTK, điều kiện chụp của từng mẫu phiếu và thuật toán chấm điểm.
 
-### Điều kiện chụp BGD-HTK
+### 1. Thông báo trạng thái camera
 
-- Cần tối thiểu **3/4 góc khớp**; chấp nhận bất kỳ tổ hợp 3 góc nào, không bắt buộc góc trên phải.
-- Cần tối thiểu **5/10 mốc vuông lớn** được nhận diện.
-- Đã bỏ yêu cầu giữ phiếu ổn định gần 2 giây.
-- Đã bỏ yêu cầu tối thiểu 3 lần kiểm tra chuyển động.
-- Camera chỉ cần **một cặp khung hình liên tiếp** để so chuyển động. Nếu độ dịch chuyển trung vị không vượt ngưỡng, phiếu được coi là sẵn sàng chụp ngay.
-- Nếu phiếu còn di chuyển rõ giữa hai khung hình, camera tiếp tục chờ cặp khung hình tiếp theo; không cần đợi đủ thời gian cố định.
-- Điều kiện độ nét, tỷ lệ hình học và số mốc vẫn được giữ nguyên.
-- Cơ chế khóa chống chấm lặp và cảnh báo khi phiếu rời khung trước khi nhận dạng hoàn tất vẫn được giữ.
+- Đưa thông báo như "Chờ camera", "Đang căn chỉnh", "Hãy đưa phiếu vào lại" lên phía trên vùng xem camera.
+- Không đặt thông báo ở sát đáy khung hình để tránh che hai góc định vị phía dưới.
+- Cảnh báo bằng toast khi đang camera trên điện thoại cũng được đưa lên vùng phía trên, tránh khu vực nút chụp và các mốc góc dưới.
 
-### BGD-TVL
+### 2. Thông báo kết quả sau khi chấm
 
-Không thay đổi bất kỳ logic nhận dạng, căn góc, thời gian tự chụp hoặc công thức tính điểm nào của BGD-TVL.
+- Khi chấm xong, hiển thị bảng kết quả nổi ở chính giữa khung camera.
+- Tổng điểm được hiển thị lớn, màu xanh lá chuối sáng trên nền tối.
+- Điểm Phần I, II, III hiển thị nhỏ hơn ở dòng bên dưới; phần không áp dụng hiển thị dấu gạch ngang.
+- Thông báo tự ẩn sau khoảng 3,6 giây; khi chấm phiếu tiếp theo sẽ được thay bằng kết quả mới.
+- Nếu phiếu chỉ được lưu nhưng chưa đủ dữ liệu tính điểm, bảng sẽ ghi "Đã lưu phiếu / Chưa tính điểm" thay vì hiển thị điểm giả.
+
+### 3. Tinh gọn phần đầu khi camera đang hoạt động
+
+- Ẩn dòng kỹ thuật dưới tiêu đề camera (ví dụ độ phân giải nguồn, thông tin không xoay).
+- Khi vào chế độ camera toàn màn hình trên điện thoại, phần đầu chỉ giữ công tắc **Tự động chấm**.
+- Thông tin phiên/môn và lựa chọn Phòng/Lớp vẫn được giữ để người chấm kiểm soát phiên đang làm việc.
+
+### 4. Những phần không thay đổi
+
+- Không thay đổi luồng camera, không xoay hoặc ép hướng video.
+- Không thay đổi điều kiện chụp BGD-TVL hoặc BGD-HTK.
+- Không thay đổi hình học nhận dạng, worker, ngưỡng tô hoặc thuật toán tính điểm.
+- Không thay đổi cách lưu ảnh gốc, ảnh overlay, kết quả và Excel.
 
 ### Cài đặt
 
-1. Giải nén toàn bộ thư mục.
-2. Trên Windows, chạy `CHAY_APP_WINDOWS.bat`.
-3. Trên điện thoại, triển khai qua HTTPS và tải lại trang để trình duyệt nạp `app.js?v=1.15` và `scanner.worker.js?v=1.15`.
+1. Giải nén toàn bộ thư mục TVL-OMR V1.16.
+2. Windows: chạy `CHAY_APP_WINDOWS.bat`.
+3. Điện thoại: triển khai qua HTTPS và tải lại trang để tải CSS/JS với cache version `1.16`.
 
 ### Kiểm tra kỹ thuật
 
-- Đã kiểm tra cú pháp `app.js` và `scanner.worker.js`.
-- Kiểm tra logic worker: mọi tổ hợp 3/4 góc, kể cả không có góc trên phải, được chấp nhận nếu đủ mốc, độ nét và tỷ lệ hình học.
-- Kiểm tra gate HTK: khung đầu tiên chỉ lưu mốc; khung thứ hai ổn định được phép chụp ngay, không đợi timer hoặc bộ đếm 3 lần.
-- Kiểm tra tình huống phiếu đang di chuyển: gate từ chối cặp khung hình có dịch chuyển lớn và chấp nhận cặp tiếp theo khi đã đứng yên.
-- Nhánh xử lý BGD-TVL được giữ nguyên.
-- Chưa kiểm thử trực tiếp camera trên điện thoại Xiaomi của người dùng.
+- Kiểm tra cú pháp JavaScript và Worker.
+- Kiểm tra markup banner kết quả và trạng thái hidden/visible.
+- Kiểm tra trạng thái tổng điểm và điểm từng phần được lấy từ bản ghi đã chấm; không tính lại điểm ở giao diện.
+- Kiểm tra CSS: status nằm trên, banner kết quả căn giữa, hai vùng không phủ lên góc định vị dưới.
+- Camera và thuật toán nhận dạng/chấm điểm không bị sửa trong bản này.
