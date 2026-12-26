@@ -78,6 +78,19 @@ const TEMPLATE_PROFILES = {
     detection: { threshold: 115, minSideRatio: 0.003, minSideFloor: 4, minDensity: 0.80, minSquareRatio: 0.72, maxSquareRatio: 1.38 },
     cameraMinFiducials: 5,
     cameraGuideScale: 0.98,
+    // Eleven printed horizontal black bars along the outer edge beside the
+    // SBD/code grids. The first is a header reference; the next ten align
+    // with the ten digit rows. They are used only for BGD-HTK identity-grid
+    // refinement after perspective correction.
+    identityTicks: {
+      x: 1993,
+      y: [219.5, 312.5, 369.5, 426.5, 483.5, 541.5, 599, 656.5, 713.5, 770.5, 828.5],
+      searchHalfWidth: 60,
+      searchHalfHeight: 24,
+      threshold: 165,
+      minRowDark: 7,
+      minAnchors: 6
+    },
     scoreOverlay: 'header-banner'
   }
 };
@@ -400,6 +413,150 @@ function findLocalAnchorOffsets(warped, profile = getTemplateProfile()) {
   return { gray: g, offsets, groupCounts };
 }
 
+function fitLine(points, xKey, yKey) {
+  if (!points || points.length < 2) return null;
+  const xs = points.map(p => p[xKey]), ys = points.map(p => p[yKey]);
+  const meanX = xs.reduce((a, b) => a + b, 0) / xs.length;
+  const meanY = ys.reduce((a, b) => a + b, 0) / ys.length;
+  let numerator = 0, denominator = 0;
+  for (let i = 0; i < xs.length; i++) {
+    numerator += (xs[i] - meanX) * (ys[i] - meanY);
+    denominator += (xs[i] - meanX) ** 2;
+  }
+  const slope = denominator > 1e-8 ? numerator / denominator : 0;
+  return { slope, intercept: meanY - slope * meanX };
+}
+
+function detectHTKIdentityTicks(gray, w, h, profile = getTemplateProfile()) {
+  const spec = profile.identityTicks;
+  if (profile.key !== 'BGD-HTK' || !spec) {
+    return { rowAdjustments: null, detected: 0, total: 0, anchors: [] };
+  }
+  const SX = profile.form.outW / profile.form.w;
+  const SY = profile.form.outH / profile.form.h;
+  const expectedX = spec.x * SX;
+  const halfX = Math.max(8, Math.round(spec.searchHalfWidth * SX));
+  const halfY = Math.max(5, Math.round(spec.searchHalfHeight * SY));
+  const x0 = clamp(Math.round(expectedX - halfX), 0, w - 2);
+  const x1 = clamp(Math.round(expectedX + halfX), x0 + 1, w - 1);
+  const threshold = spec.threshold || 165;
+  const minDark = Math.max(5, Math.round(spec.minRowDark * SX / (1100 / 2048)));
+  const anchors = [];
+
+  for (let tickIndex = 0; tickIndex < spec.y.length; tickIndex++) {
+    const expectedY = spec.y[tickIndex] * SY;
+    const y0 = clamp(Math.round(expectedY - halfY), 0, h - 2);
+    const y1 = clamp(Math.round(expectedY + halfY), y0 + 1, h - 1);
+    const rowScores = new Int16Array(y1 - y0 + 1);
+    let bestScore = 0, bestRow = -1;
+    for (let y = y0; y <= y1; y++) {
+      let score = 0;
+      const offset = y * w;
+      for (let x = x0; x <= x1; x++) if (gray[offset + x] < threshold) score++;
+      rowScores[y - y0] = score;
+      if (score > bestScore) { bestScore = score; bestRow = y; }
+    }
+    if (bestRow < 0 || bestScore < minDark) continue;
+
+    // Use the full horizontal bar's vertical centroid, not its top edge.
+    const rowCut = Math.max(3, bestScore * 0.42);
+    let yWeight = 0, ySum = 0;
+    for (let y = y0; y <= y1; y++) {
+      const score = rowScores[y - y0];
+      if (score >= rowCut && Math.abs(y - bestRow) <= 5) {
+        const weight = Math.max(1, score - rowCut * 0.35);
+        ySum += y * weight; yWeight += weight;
+      }
+    }
+    if (!yWeight) continue;
+    const centerY = ySum / yWeight;
+
+    // Locate the bar's horizontal center from a narrow band around its center.
+    const cy = Math.round(centerY);
+    const colScores = new Int16Array(x1 - x0 + 1);
+    let bestColScore = 0, bestCol = -1;
+    for (let x = x0; x <= x1; x++) {
+      let score = 0;
+      for (let y = Math.max(y0, cy - 3); y <= Math.min(y1, cy + 3); y++) {
+        if (gray[y * w + x] < threshold) score++;
+      }
+      colScores[x - x0] = score;
+      if (score > bestColScore) { bestColScore = score; bestCol = x; }
+    }
+    if (bestCol < 0 || bestColScore < 3) continue;
+    const colCut = Math.max(2, bestColScore * 0.42);
+    // Select the full contiguous horizontal stroke. Restricting around the
+    // first maximum biases the center to the left because many bar pixels
+    // share the same projection score.
+    const runs = [];
+    let runStart = -1;
+    for (let x = x0; x <= x1 + 1; x++) {
+      const on = x <= x1 && colScores[x - x0] >= colCut;
+      if (on && runStart < 0) runStart = x;
+      if (!on && runStart >= 0) {
+        runs.push({ start: runStart, end: x - 1, length: x - runStart });
+        runStart = -1;
+      }
+    }
+    if (!runs.length) continue;
+    runs.sort((a, b) => b.length - a.length || Math.abs((a.start + a.end) / 2 - expectedX) - Math.abs((b.start + b.end) / 2 - expectedX));
+    const chosenRun = runs[0];
+    let xWeight = 0, xSum = 0;
+    for (let x = chosenRun.start; x <= chosenRun.end; x++) {
+      const score = colScores[x - x0];
+      const weight = Math.max(1, score - colCut * 0.35);
+      xSum += x * weight; xWeight += weight;
+    }
+    if (!xWeight) continue;
+    anchors.push({
+      index: tickIndex,
+      expectedX,
+      expectedY,
+      x: xSum / xWeight,
+      y: centerY,
+      strength: bestScore,
+      confidence: clamp(bestScore / Math.max(1, (37 * SX)), 0, 1)
+    });
+  }
+
+  if (anchors.length < (spec.minAnchors || 6)) {
+    return { rowAdjustments: null, detected: anchors.length, total: spec.y.length, anchors };
+  }
+
+  // Fit the residual field from all usable ticks. This corrects the slight
+  // row-wise shift/scale caused by paper curl and camera perspective in the
+  // SBD/code area, while leaving all other HTK answer sections untouched.
+  const ordered = [...anchors].sort((a, b) => a.expectedY - b.expectedY);
+  const interpolateResidual = (targetY, field) => {
+    let left = null, right = null;
+    for (let i = 0; i < ordered.length; i++) {
+      if (ordered[i].expectedY <= targetY) left = ordered[i];
+      if (ordered[i].expectedY >= targetY) { right = ordered[i]; break; }
+    }
+    if (!left) { left = ordered[0]; right = ordered[1]; }
+    else if (!right) { left = ordered[ordered.length - 2]; right = ordered[ordered.length - 1]; }
+    if (!left || !right) return 0;
+    const leftResidual = field === 'x' ? left.x - expectedX : left.y - left.expectedY;
+    const rightResidual = field === 'x' ? right.x - expectedX : right.y - right.expectedY;
+    if (left === right || Math.abs(right.expectedY - left.expectedY) < 1e-6) return leftResidual;
+    const t = (targetY - left.expectedY) / (right.expectedY - left.expectedY);
+    return leftResidual + (rightResidual - leftResidual) * t;
+  };
+  const rowAdjustments = profile.idY.map(nativeY => {
+    const baseY = nativeY * SY;
+    // Piecewise interpolation preserves local row-specific drift instead of
+    // applying one global shift to all ten digit rows.
+    return {
+      dx: clamp(interpolateResidual(baseY, 'x'), -7, 7),
+      dy: clamp(interpolateResidual(baseY, 'y'), -7, 7)
+    };
+  });
+  return {
+    rowAdjustments, detected: anchors.length, total: spec.y.length,
+    anchors
+  };
+}
+
 function localCorrection(x, y, offsets, zone = '') {
   if (!offsets.length) return [0, 0];
   const zoneOffsets = zone ? offsets.filter(o => o.zone === zone) : [];
@@ -427,11 +584,11 @@ function ringEdgeScore(gray, w, h, x, y, radius) {
   return count ? total / count : 0;
 }
 
-function measureBubble(gray, w, h, nativeX, nativeY, offsets, zone = '', profile = getTemplateProfile()) {
+function measureBubble(gray, w, h, nativeX, nativeY, offsets, zone = '', profile = getTemplateProfile(), extraOffset = null) {
   const SX = profile.form.outW / profile.form.w, SY = profile.form.outH / profile.form.h;
   const baseX = nativeX * SX, baseY = nativeY * SY;
   const [corrX, corrY] = localCorrection(baseX, baseY, offsets, zone);
-  const px = baseX + corrX, py = baseY + corrY;
+  const px = baseX + corrX + (extraOffset?.dx || 0), py = baseY + corrY + (extraOffset?.dy || 0);
   const radius = 8.7;
   let best = { x: px, y: py, edge: -1 };
   // Individual ring snapping is the final row/column drift correction.
@@ -521,9 +678,9 @@ function classifyDigitColumn(scores) {
   };
 }
 
-function readDigitColumns(gray, w, h, xs, ys, offsets, zone = 'id', classifier = classifyChoice, profile = getTemplateProfile()) {
+function readDigitColumns(gray, w, h, xs, ys, offsets, zone = 'id', classifier = classifyChoice, profile = getTemplateProfile(), rowAdjustments = null) {
   return xs.map(x => {
-    const scores = ys.map(y => measureBubble(gray, w, h, x, y, offsets, zone, profile));
+    const scores = ys.map((y, rowIndex) => measureBubble(gray, w, h, x, y, offsets, zone, profile, rowAdjustments?.[rowIndex] || null));
     const choice = classifier(scores);
     return { value: choice.selected == null ? null : String(choice.selected), ...choice, bubbles: scores };
   });
@@ -691,7 +848,8 @@ function qualityForBitmap(bitmap, formType = 'BGD-TVL') {
   const pairs = getOuterFiducialPairs(best.markers, profile);
   const cornerMatches = matchCameraCorners(pairs, best.w, best.h, profile);
   const matchedCornerCount = cornerMatches.filter(Boolean).length;
-  const enoughCornersMatched = matchedCornerCount >= 3;
+  const topRightMatched = cornerMatches[1] === true;
+  const enoughCornersMatched = matchedCornerCount >= 3 && (profile.key !== 'BGD-HTK' || topRightMatched);
   const markerCount = best.markers.length;
   const expectedMarkers = profile.outerMarkers.length;
   const xs = pairs.map(p => p.x), ys = pairs.map(p => p.y);
@@ -706,6 +864,8 @@ function qualityForBitmap(bitmap, formType = 'BGD-TVL') {
     reason = profile.key === 'BGD-HTK'
       ? `Chưa nhận đủ mốc vuông lớn của BGD-HTK · ${pairs.length}/${expectedMarkers} mốc (cần ít nhất ${minFiducials})`
       : `Chưa thấy đủ các ô vuông đen lớn/nhỏ để canh phiếu · ${pairs.length}/${expectedMarkers} mốc ngoài`;
+  } else if (profile.key === 'BGD-HTK' && !topRightMatched) {
+    reason = `Cần canh đúng góc trên phải của phiếu BGD-HTK · hiện khớp ${matchedCornerCount}/4 góc`;
   } else if (!enoughCornersMatched) {
     reason = `Đã nhận ${pairs.length}/${expectedMarkers} mốc · hãy canh ít nhất 3/4 góc (hiện ${matchedCornerCount}/4)`;
   } else if (blur <= 16) {
@@ -719,7 +879,10 @@ function qualityForBitmap(bitmap, formType = 'BGD-TVL') {
     ok, formType: profile.key, formLabel: profile.label,
     markerCount, fiducialCount: pairs.length, expectedFiducials: expectedMarkers,
     minimumFiducials: minFiducials, sharpness: Math.round(blur), orientation: 0,
-    cornerMatches, matchedCornerCount, enoughCornersMatched,
+    cornerMatches, matchedCornerCount, enoughCornersMatched, topRightMatched,
+    stabilityPoints: profile.key === 'BGD-HTK'
+      ? pairs.map(p => ({ index: p.index, x: p.x, y: p.y })).sort((a, b) => a.index - b.index)
+      : null,
     ratio: Number(ratio.toFixed(3)), reason
   };
 }
@@ -776,8 +939,16 @@ async function scanBitmap(bitmap, preferredOrientation = null, requestedCounts =
     }
   }
 
-  const sbdDigits = readDigitColumns(gray, w, h, profile.idX, profile.idY, offsets, 'id', classifyChoice, profile);
-  const codeDigits = readDigitColumns(gray, w, h, profile.codeX, profile.idY, offsets, 'id', classifyChoice, profile);
+  // BGD-HTK only: use the 11 dedicated black horizontal guide bars beside
+  // the identity grids to refine per-row SBD/code bubble centers. BGD-TVL
+  // continues through the original, unchanged coordinate path.
+  const identityGuides = detectHTKIdentityTicks(gray, w, h, profile);
+  const identityRowAdjustments = profile.key === 'BGD-HTK' ? identityGuides.rowAdjustments : null;
+  if (profile.key === 'BGD-HTK' && !identityRowAdjustments) {
+    addWarning(warnings, `Chỉ nhận diện được ${identityGuides.detected}/${identityGuides.total} vạch căn SBD/mã đề; vùng số đang dùng tọa độ chuẩn, cần kiểm tra kỹ SBD và mã đề.`);
+  }
+  const sbdDigits = readDigitColumns(gray, w, h, profile.idX, profile.idY, offsets, 'id', classifyChoice, profile, identityRowAdjustments);
+  const codeDigits = readDigitColumns(gray, w, h, profile.codeX, profile.idY, offsets, 'id', classifyChoice, profile, identityRowAdjustments);
   const sbd = sbdDigits.map(d => d.value == null ? '?' : d.value).join('');
   const examCode = codeDigits.map(d => d.value == null ? '?' : d.value).join('');
   if (!/^[0-9]{8}$/.test(sbd) || sbdDigits.some(d => ['DOUBLE', 'UNCERTAIN'].includes(d.status))) addWarning(warnings, 'Số báo danh chưa đủ 8 số, có ô chưa đọc rõ hoặc tô nhiều đáp án.');
@@ -823,7 +994,7 @@ async function scanBitmap(bitmap, preferredOrientation = null, requestedCounts =
 
   const answers = { sbd, examCode, p1, p1Status, p2, p2Status, p3, p3Status, p3Meta,
     idStates: { sbd: sbdDigits.map(d => d.status), code: codeDigits.map(d => d.status) },
-    diagnostics: { markerCount: best.markers.length, outerFiducials: fiducials.length, localAnchors: offsets.length, localAnchorGroups: groupCounts, activeCounts, orientation: best.angle, sharpness: Math.round(analyzeBlur(gray, w, h)) } };
+    diagnostics: { markerCount: best.markers.length, outerFiducials: fiducials.length, localAnchors: offsets.length, localAnchorGroups: groupCounts, identityGuideBars: identityGuides.detected, identityGuideBarsExpected: identityGuides.total, identityGridRefined: !!identityRowAdjustments, identityRowAdjustments: identityRowAdjustments || null, activeCounts, orientation: best.angle, sharpness: Math.round(analyzeBlur(gray, w, h)) } };
   const expectedKey = requestedAnswerKeys && requestedAnswerKeys[examCode] ? requestedAnswerKeys[examCode] : null;
 
   const canvas = new OffscreenCanvas(w, h);
@@ -953,4 +1124,4 @@ self.onmessage = async (event) => {
 };
 
 // Pure helpers are exposed for deterministic automated tests only.
-self.__OMR_TEST__ = { readShortAnswer, decodeShortAnswerColumns, p3ColumnOverlayMode, p3BubbleOverlayColor, normalizeActiveCounts, classifyDigitColumn };
+self.__OMR_TEST__ = { readShortAnswer, decodeShortAnswerColumns, p3ColumnOverlayMode, p3BubbleOverlayColor, normalizeActiveCounts, classifyDigitColumn, detectHTKIdentityTicks, readDigitColumns, classifyChoice, getTemplateProfile };

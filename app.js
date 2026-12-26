@@ -55,6 +55,17 @@ let audioCtx = null;
 let toastTimer = null;
 let resultImageObjectUrl = null;
 let lastScanRecordId = null;
+// Stricter live-camera stability gate is specific to BGD-HTK. BGD-TVL keeps
+// its original timing and capture path unchanged.
+const HTK_STABLE_REQUIRED_MS = 1900;
+const HTK_STABLE_REQUIRED_FRAMES = 3;
+const HTK_MOTION_THRESHOLD_PX = 2.4;
+let htkPreviousStabilityPoints = null;
+let htkStableSince = 0;
+let htkStableFrames = 0;
+let htkCandidateSince = 0;
+let htkStableReady = false;
+let htkRemovalWarnAt = 0;
 
 function makeSessionId() {
   return `SES-${Date.now()}-${Math.floor(Math.random() * 9000 + 1000)}`;
@@ -215,6 +226,91 @@ function renderSessionSelect() {
   if (scanTemplateName) { scanTemplateName.textContent = FORM_TYPES[activeFormType] || FORM_TYPES['BGD-TVL']; scanTemplateName.title = scanTemplateName.textContent; }
 }
 
+function resetHTKStability() {
+  htkPreviousStabilityPoints = null;
+  htkStableSince = 0;
+  htkStableFrames = 0;
+  htkCandidateSince = 0;
+  htkStableReady = false;
+}
+
+function updateHTKStabilityGate(result) {
+  const now = Date.now();
+  if (result.formType !== 'BGD-HTK') {
+    resetHTKStability();
+    return { ready: !!result.ok, reason: result.reason || '' };
+  }
+
+  if (!result.ok) {
+    const candidateAge = htkCandidateSince ? now - htkCandidateSince : Infinity;
+    const candidateActuallyLost = (Number(result.fiducialCount) || 0) < (Number(result.minimumFiducials) || 5)
+      || (Number(result.matchedCornerCount) || 0) < 3 || result.topRightMatched === false;
+    const removedTooSoon = !autoLocked && !htkStableReady && candidateAge >= 250 && candidateActuallyLost;
+    const reason = removedTooSoon
+      ? 'Phiếu BGD-HTK bị rút khỏi khung quá nhanh hoặc di chuyển trước khi ổn định. Hãy đặt lại và giữ yên.'
+      : (result.reason || 'Đang tìm phiếu BGD-HTK');
+    if (removedTooSoon && now - htkRemovalWarnAt > 4500) {
+      htkRemovalWarnAt = now;
+      toast('Phiếu được đưa ra khỏi khung quá nhanh. Hãy giữ phiếu cố định khoảng 2 giây để camera chụp chính xác.', 4200);
+    }
+    resetHTKStability();
+    return { ready: false, reason };
+  }
+
+  if (!htkCandidateSince) htkCandidateSince = now;
+  const points = Array.isArray(result.stabilityPoints) ? result.stabilityPoints : [];
+  const current = new Map(points.map(p => [p.index, { x: p.x, y: p.y }]));
+  if (current.size < 5) {
+    htkPreviousStabilityPoints = current;
+    htkStableSince = 0;
+    htkStableFrames = 0;
+    htkStableReady = false;
+    return { ready: false, reason: 'Đã nhận phiếu BGD-HTK · cần giữ phiếu cố định để kiểm tra độ ổn định.' };
+  }
+
+  if (!htkPreviousStabilityPoints || htkPreviousStabilityPoints.size < 5) {
+    htkPreviousStabilityPoints = current;
+    htkStableSince = 0;
+    htkStableFrames = 0;
+    htkStableReady = false;
+    return { ready: false, reason: 'Đã nhận đủ mốc BGD-HTK · giữ phiếu yên, không di chuyển.' };
+  }
+
+  const deltas = [];
+  for (const [index, point] of current) {
+    const previous = htkPreviousStabilityPoints.get(index);
+    if (previous) deltas.push(Math.hypot(point.x - previous.x, point.y - previous.y));
+  }
+  htkPreviousStabilityPoints = current;
+  if (deltas.length < 5) {
+    htkStableSince = 0;
+    htkStableFrames = 0;
+    htkStableReady = false;
+    return { ready: false, reason: 'Đang kiểm tra độ ổn định của phiếu BGD-HTK…' };
+  }
+  const sorted = [...deltas].sort((a, b) => a - b);
+  const medianMotion = sorted[Math.floor(sorted.length / 2)];
+  if (medianMotion <= HTK_MOTION_THRESHOLD_PX) {
+    if (!htkStableSince) htkStableSince = now;
+    htkStableFrames++;
+  } else {
+    htkStableSince = 0;
+    htkStableFrames = 0;
+    htkStableReady = false;
+  }
+
+  const elapsed = htkStableSince ? now - htkStableSince : 0;
+  htkStableReady = htkStableFrames >= HTK_STABLE_REQUIRED_FRAMES && elapsed >= HTK_STABLE_REQUIRED_MS;
+  if (htkStableReady) {
+    return { ready: true, reason: `BGD-HTK đã ổn định · giữ đủ ${Math.ceil(HTK_STABLE_REQUIRED_MS / 1000)} giây · sẵn sàng chụp` };
+  }
+  if (medianMotion > HTK_MOTION_THRESHOLD_PX) {
+    return { ready: false, reason: 'Phiếu BGD-HTK đang di chuyển · giữ điện thoại và phiếu cố định, không rung.' };
+  }
+  const remaining = Math.max(0, HTK_STABLE_REQUIRED_MS - elapsed);
+  return { ready: false, reason: `Đã căn đúng mốc BGD-HTK · giữ phiếu yên thêm ${(remaining / 1000).toFixed(1)} giây…` };
+}
+
 function setActiveSessionFormType(formType) {
   const session = getActiveSession();
   if (!session) return;
@@ -229,6 +325,7 @@ function setActiveSessionFormType(formType) {
   // geometry. This also handles changing the form while the camera is open.
   stableSince = 0;
   autoLocked = false;
+  resetHTKStability();
   if (cameraStream) layoutCameraGuide();
   if ($('cameraSubline')) $('cameraSubline').textContent = cameraStream
     ? `Đang nhận dạng theo ${FORM_TYPES[next]} · nguồn camera nguyên bản`
@@ -250,6 +347,7 @@ function switchSession(sessionId) {
   saveState();
   stableSince = 0;
   autoLocked = false;
+  resetHTKStability();
   if (cameraStream) layoutCameraGuide();
   toast(`Đã chuyển sang ${getActiveSession()?.name || 'phiên làm việc'}.`);
 }
@@ -300,7 +398,7 @@ function ensureKey(code) {
 function initWorker() {
   if (worker) return worker;
   try {
-    worker = new Worker('./scanner.worker.js?v=1.13');
+    worker = new Worker('./scanner.worker.js?v=1.14');
     worker.onmessage = (event) => {
       const { id, result, error, type } = event.data || {};
       const pending = workerPending.get(id);
@@ -1339,6 +1437,7 @@ async function startCamera() {
     $('captureBtn').disabled = true;
     try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); await audioCtx.resume(); } catch (_) {}
     autoLocked = false; stableSince = 0; badQualityFrames = 0;
+    resetHTKStability();
     clearTimeout(qualityTimer);
     pollCameraQuality();
     toast('Camera đã mở. Hình ảnh giữ nguyên theo nguồn thiết bị.');
@@ -1356,19 +1455,49 @@ async function pollCameraQuality() {
     const bitmap = await createImageBitmap($('cameraVideo'));
     const qualityFormType = getActiveFormType();
     const result = await askWorker('quality', bitmap, { formType: qualityFormType });
-    updateQualityUI(result);
-    if (result.ok) {
-      badQualityFrames = 0;
-      if (!stableSince) stableSince = Date.now();
-      const autoEnabled = $('autoMode').checked;
-      if (autoEnabled && !autoLocked && Date.now() - stableSince > 1250 && !scanBusy) {
-        autoLocked = true;
-        await captureAndScan(true);
+
+    if (qualityFormType === 'BGD-HTK') {
+      // HTK-specific gate: the worker already requires >=3 matched corners,
+      // with the upper-right corner mandatory. This layer additionally checks
+      // real frame-to-frame sheet motion before enabling manual/automatic capture.
+      const gate = updateHTKStabilityGate(result);
+      const displayResult = { ...result, ok: gate.ready, reason: gate.reason || result.reason };
+      updateQualityUI(displayResult);
+      if (gate.ready) {
+        badQualityFrames = 0;
+        const autoEnabled = $('autoMode').checked;
+        if (autoEnabled && !autoLocked && !scanBusy) {
+          autoLocked = true;
+          await captureAndScan(true);
+        }
+      } else {
+        stableSince = 0;
+        // A geometrically valid sheet that is still in its stability window is
+        // not a lost sheet. Do not unlock after a completed scan merely because
+        // the next frame is waiting for the HTK hold-still timer again.
+        if (!result.ok) {
+          badQualityFrames++;
+          if (autoLocked && badQualityFrames >= 2) autoLocked = false;
+        } else {
+          badQualityFrames = 0;
+        }
       }
     } else {
-      stableSince = 0;
-      badQualityFrames++;
-      if (autoLocked && badQualityFrames >= 2) autoLocked = false;
+      // Keep BGD-TVL's original quality and 1.25-second auto-capture path.
+      updateQualityUI(result);
+      if (result.ok) {
+        badQualityFrames = 0;
+        if (!stableSince) stableSince = Date.now();
+        const autoEnabled = $('autoMode').checked;
+        if (autoEnabled && !autoLocked && Date.now() - stableSince > 1250 && !scanBusy) {
+          autoLocked = true;
+          await captureAndScan(true);
+        }
+      } else {
+        stableSince = 0;
+        badQualityFrames++;
+        if (autoLocked && badQualityFrames >= 2) autoLocked = false;
+      }
     }
   } catch (err) {
     console.warn('Quality loop:', err);
@@ -1382,6 +1511,7 @@ function stopCamera() {
   clearTimeout(qualityTimer);
   if (cameraStream) cameraStream.getTracks().forEach(t => t.stop());
   cameraStream = null;
+  resetHTKStability();
   document.body.classList.remove('camera-live');
   const video = $('cameraVideo');
   video.pause();
@@ -1398,6 +1528,10 @@ function stopCamera() {
 
 async function captureAndScan(fromAuto = false) {
   if (!cameraStream || scanBusy) return;
+  if (getActiveFormType() === 'BGD-HTK' && !htkStableReady) {
+    toast('Phiếu BGD-HTK cần được giữ cố định trước khi chụp.');
+    return;
+  }
   const video = $('cameraVideo');
   const canvas = $('cameraCanvas');
   // Copy the native video pixels 1:1. No rotate, flip, crop or portrait canvas.
@@ -1414,6 +1548,7 @@ async function captureAndScan(fromAuto = false) {
   await processPhoto(bitmap, blob, `camera_${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`, { orientation: 0 });
   autoLocked = true;
   stableSince = 0;
+  resetHTKStability();
 }
 
 async function processImageFiles(fileList, replaceAll = false) {

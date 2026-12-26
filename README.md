@@ -1,44 +1,42 @@
-# TVL-OMR – Phiên bản V1.13
+# TVL-OMR V1.14
 
-## V1.13 – Sửa nhận diện góc camera cho Phiếu BGD-HTK
+## Phạm vi nâng cấp
 
-Bản này tập trung sửa lỗi camera báo chưa nhận đủ mốc hoặc không khớp góc khi sử dụng **Phiếu BGD-HTK**.
+Bản V1.14 chỉ bổ sung hiệu chỉnh vùng SBD/mã đề và điều kiện chụp dành riêng cho **Phiếu BGD-HTK**. Bộ nhận dạng và quy tắc chấm của **Phiếu BGD-TVL** được giữ nguyên.
 
-### Nguyên nhân đã xác định
+## 1. Tăng độ chính xác SBD và mã đề cho BGD-HTK
 
-- Phiếu BGD-HTK có 10 ô vuông đen lớn nằm thành 5 cặp theo chiều dọc; mẫu này không có các ô vuông neo nhỏ bên trong các khối trả lời như BGD-TVL.
-- Kích thước mốc BGD-HTK nhỏ hơn mẫu BGD-TVL. Khi khung camera được thu nhỏ để xử lý, ngưỡng phát hiện mốc cũ có thể loại bỏ các ô vuông HTK.
-- Khung canh cũ được đặt vào trong ảnh quá nhiều (90%), trong khi các mốc HTK nằm sát mép phiếu hơn; worker có thể phát hiện đủ 10 mốc nhưng vẫn báo 0/4 góc khớp.
-- Chất lượng camera và bước chấm thực tế trước đây dùng ngưỡng mốc tối thiểu khác nhau.
+- Bổ sung dò 11 vạch chữ nhật đen in cạnh vùng SBD/mã đề trên phiếu HTK.
+- Dùng ít nhất 6/11 vạch phát hiện được để nội suy sai lệch theo từng hàng chữ số.
+- Áp dụng hiệu chỉnh cục bộ vào tọa độ các ô SBD và mã đề trước khi đo độ đậm; không áp dụng sang Phần I, II, III.
+- Nếu không đủ vạch căn, ứng dụng vẫn đọc theo tọa độ chuẩn nhưng ghi cảnh báo để người chấm kiểm tra kỹ SBD và mã đề.
 
-### Các thay đổi
+## 2. Điều kiện chụp tự động riêng cho BGD-HTK
 
-1. Bộ phát hiện mốc có tham số riêng cho BGD-HTK: ngưỡng kích thước tối thiểu, độ đậm và tỷ lệ hình vuông được điều chỉnh theo kích thước in của mẫu này.
-2. Khung canh BGD-HTK được mở rộng lên 98% vùng hình camera và dùng đúng tỷ lệ hình học 2048 × 2924 của mẫu HTK.
-3. Ngưỡng sai lệch cho 4 góc BGD-HTK được nới theo kích thước khung HTK để tránh báo không khớp do sai số vài pixel khi camera thu nhỏ ảnh.
-4. Bỏ điều kiện bắt buộc toàn bộ khung video phải có chiều dọc. Ứng dụng vẫn giữ nguyên thứ tự điểm ảnh nguồn (không xoay); việc nhận dạng dựa trên tỷ lệ hình học của các mốc trên phiếu.
-5. Camera và bước chấm thật dùng cùng ngưỡng tối thiểu 5 mốc ngoài cho HTK, tránh camera báo sẵn sàng nhưng worker chấm lại từ chối vì thiếu mốc thứ sáu.
-6. Màn hình trạng thái hiển thị số mốc theo đúng mẫu: BGD-HTK là `/10 mốc ngoài`, BGD-TVL là `/8 mốc ngoài`, đồng thời hiển thị mẫu phiếu đang được dùng.
-7. Giữ nguyên bộ chấm điểm chung, nhận dạng SBD/mã đề, Phần I, II, III, điểm tổng và overlay. Không thay đổi công thức chấm.
+- Cần ít nhất 3/4 góc khớp, bắt buộc có góc trên phải.
+- Cần ít nhất 5/10 mốc vuông lớn nhận diện được.
+- Phiếu phải giữ ổn định gần 2 giây, qua ít nhất 3 lần kiểm tra chuyển động.
+- Nếu mất mốc/góc trước khi đạt ổn định, ứng dụng cảnh báo phiếu bị rút khỏi khung quá nhanh hoặc còn di chuyển.
+- Khi phiếu đã chấm xong, hệ thống chỉ mở khóa để chấm phiếu tiếp theo sau khi nhận thấy phiếu hiện tại thực sự rời khỏi khung; thời gian chờ ổn định không tự mở khóa và không gây chấm lặp.
 
-### Kiểm thử
+## 3. BGD-TVL
 
-Đã chạy worker trong Chromium với ảnh thật BGD-HTK do người dùng cung cấp và ảnh mô phỏng khung camera:
+- Giữ nguyên cấu hình tọa độ, các neo nội bộ, điều kiện camera và nhánh tự động chụp cũ.
+- Bộ hiệu chỉnh 11 vạch chỉ chạy khi phiên hiện tại dùng BGD-HTK.
 
-| Bộ thử | Mốc ngoài | Góc khớp | Kết quả |
-|---|---:|---:|---|
-| Ảnh BGD-HTK chụp thực tế | 10/10 | 4/4 | Sẵn sàng |
-| Nguồn dọc 720 × 1280 | 10/10 | 4/4 (hoặc 3/4 với lệch góc nhẹ) | Sẵn sàng |
-| Nguồn ngang 1280 × 720, giữ nguyên điểm ảnh | 10/10 | 4/4 | Sẵn sàng |
-| Chấm ảnh BGD-HTK nguồn ngang | 10/10 | — | Chấm hợp lệ, đọc được mã đề và các phần trả lời |
+## 4. Cài đặt
 
-### Cách cập nhật
+1. Giải nén toàn bộ thư mục.
+2. Trên Windows, chạy `CHAY_APP_WINDOWS.bat`.
+3. Truy cập `http://localhost:8000` nếu trình duyệt chưa tự mở.
+4. Chọn đúng loại phiếu BGD-HTK trong phiên làm việc trước khi mở camera.
 
-1. Giải nén toàn bộ thư mục `TVL-OMR_V1.13`.
-2. Chạy `CHAY_APP_WINDOWS.bat` trên Windows hoặc cập nhật toàn bộ thư mục trên hosting HTTPS.
-3. Trên điện thoại, đóng camera, tải lại trang TVL-OMR rồi mở camera lại để trình duyệt nạp `scanner.worker.js` mới.
-4. Vào Thiết lập, xác nhận phiên đang mở dùng **Phiếu BGD-HTK**. Trên màn Chấm bài, tên mẫu phiếu cũng phải hiển thị BGD-HTK.
+Khi triển khai trên điện thoại, mở ứng dụng qua HTTPS và tải lại trang sau khi cập nhật để trình duyệt nạp `scanner.worker.js?v=1.14` mới.
 
-### Lưu ý
+## 5. Kiểm thử đã thực hiện
 
-Các phép thử camera được mô phỏng từ ảnh thật/ảnh bố trí trong khung video, chưa phải phiên camera trực tiếp trên đúng điện thoại Xiaomi của người dùng. Khi thử thực tế, nếu màn hình báo `10/10 mốc ngoài` nhưng chỉ 2/4 góc khớp, hãy đảm bảo phiếu nằm trọn trong khung canh; không cần xoay ảnh hoặc đổi thuật toán chấm.
+- Kiểm tra cú pháp `app.js` và `scanner.worker.js`.
+- Ảnh HTK thực tế đã nắn phối cảnh: nhận diện 11/11 vạch; mã đề mẫu `0404` giữ nguyên 4/4 chữ số; SBD để trống vẫn được đọc là trống.
+- Ảnh HTK mô phỏng cong/lệch cục bộ: nhận diện 11/11 vạch; mã đề `0404` tiếp tục được đọc đúng.
+- Đối chiếu cấu hình BGD-TVL giữa V1.13 và V1.14: giữ nguyên.
+- Chưa thể xác nhận hành vi camera trực tiếp trên từng model điện thoại; cần thử phiếu thực tế trước khi chấm chính thức.
