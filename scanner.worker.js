@@ -849,7 +849,9 @@ function qualityForBitmap(bitmap, formType = 'BGD-TVL') {
   const cornerMatches = matchCameraCorners(pairs, best.w, best.h, profile);
   const matchedCornerCount = cornerMatches.filter(Boolean).length;
   const topRightMatched = cornerMatches[1] === true;
-  const enoughCornersMatched = matchedCornerCount >= 3 && (profile.key !== 'BGD-HTK' || topRightMatched);
+  // Both templates require any 3 of the 4 outer corners. BGD-HTK no longer
+  // requires the top-right corner specifically.
+  const enoughCornersMatched = matchedCornerCount >= 3;
   const markerCount = best.markers.length;
   const expectedMarkers = profile.outerMarkers.length;
   const xs = pairs.map(p => p.x), ys = pairs.map(p => p.y);
@@ -864,8 +866,6 @@ function qualityForBitmap(bitmap, formType = 'BGD-TVL') {
     reason = profile.key === 'BGD-HTK'
       ? `Chưa nhận đủ mốc vuông lớn của BGD-HTK · ${pairs.length}/${expectedMarkers} mốc (cần ít nhất ${minFiducials})`
       : `Chưa thấy đủ các ô vuông đen lớn/nhỏ để canh phiếu · ${pairs.length}/${expectedMarkers} mốc ngoài`;
-  } else if (profile.key === 'BGD-HTK' && !topRightMatched) {
-    reason = `Cần canh đúng góc trên phải của phiếu BGD-HTK · hiện khớp ${matchedCornerCount}/4 góc`;
   } else if (!enoughCornersMatched) {
     reason = `Đã nhận ${pairs.length}/${expectedMarkers} mốc · hãy canh ít nhất 3/4 góc (hiện ${matchedCornerCount}/4)`;
   } else if (blur <= 16) {

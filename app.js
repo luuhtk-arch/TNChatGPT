@@ -55,14 +55,10 @@ let audioCtx = null;
 let toastTimer = null;
 let resultImageObjectUrl = null;
 let lastScanRecordId = null;
-// Stricter live-camera stability gate is specific to BGD-HTK. BGD-TVL keeps
-// its original timing and capture path unchanged.
-const HTK_STABLE_REQUIRED_MS = 1900;
-const HTK_STABLE_REQUIRED_FRAMES = 3;
+// BGD-HTK uses a single consecutive-frame motion comparison. No 2-second
+// hold timer and no 3-check counter. BGD-TVL keeps its original capture path.
 const HTK_MOTION_THRESHOLD_PX = 2.4;
 let htkPreviousStabilityPoints = null;
-let htkStableSince = 0;
-let htkStableFrames = 0;
 let htkCandidateSince = 0;
 let htkStableReady = false;
 let htkRemovalWarnAt = 0;
@@ -228,8 +224,6 @@ function renderSessionSelect() {
 
 function resetHTKStability() {
   htkPreviousStabilityPoints = null;
-  htkStableSince = 0;
-  htkStableFrames = 0;
   htkCandidateSince = 0;
   htkStableReady = false;
 }
@@ -244,14 +238,15 @@ function updateHTKStabilityGate(result) {
   if (!result.ok) {
     const candidateAge = htkCandidateSince ? now - htkCandidateSince : Infinity;
     const candidateActuallyLost = (Number(result.fiducialCount) || 0) < (Number(result.minimumFiducials) || 5)
-      || (Number(result.matchedCornerCount) || 0) < 3 || result.topRightMatched === false;
-    const removedTooSoon = !autoLocked && !htkStableReady && candidateAge >= 250 && candidateActuallyLost;
-    const reason = removedTooSoon
-      ? 'Phiếu BGD-HTK bị rút khỏi khung quá nhanh hoặc di chuyển trước khi ổn định. Hãy đặt lại và giữ yên.'
+      || (Number(result.matchedCornerCount) || 0) < 3;
+    const removedBeforeConfirmation = !autoLocked && !htkStableReady
+      && candidateAge >= 250 && candidateActuallyLost;
+    const reason = removedBeforeConfirmation
+      ? 'Phiếu BGD-HTK bị rút khỏi khung trước khi camera xác nhận đủ mốc. Hãy đưa phiếu vào lại và căn đủ góc.'
       : (result.reason || 'Đang tìm phiếu BGD-HTK');
-    if (removedTooSoon && now - htkRemovalWarnAt > 4500) {
+    if (removedBeforeConfirmation && now - htkRemovalWarnAt > 4500) {
       htkRemovalWarnAt = now;
-      toast('Phiếu được đưa ra khỏi khung quá nhanh. Hãy giữ phiếu cố định khoảng 2 giây để camera chụp chính xác.', 4200);
+      toast('Phiếu BGD-HTK đã rời khung trước khi nhận dạng hoàn tất. Hãy đặt phiếu lại vào khung camera.', 4200);
     }
     resetHTKStability();
     return { ready: false, reason };
@@ -262,18 +257,16 @@ function updateHTKStabilityGate(result) {
   const current = new Map(points.map(p => [p.index, { x: p.x, y: p.y }]));
   if (current.size < 5) {
     htkPreviousStabilityPoints = current;
-    htkStableSince = 0;
-    htkStableFrames = 0;
     htkStableReady = false;
-    return { ready: false, reason: 'Đã nhận phiếu BGD-HTK · cần giữ phiếu cố định để kiểm tra độ ổn định.' };
+    return { ready: false, reason: 'Đã nhận phiếu BGD-HTK · đang đối chiếu mốc qua hai khung hình.' };
   }
 
+  // One previous/current frame pair is enough to reject visible movement.
+  // This deliberately replaces the former 3-frame + ~2-second hold gate.
   if (!htkPreviousStabilityPoints || htkPreviousStabilityPoints.size < 5) {
     htkPreviousStabilityPoints = current;
-    htkStableSince = 0;
-    htkStableFrames = 0;
     htkStableReady = false;
-    return { ready: false, reason: 'Đã nhận đủ mốc BGD-HTK · giữ phiếu yên, không di chuyển.' };
+    return { ready: false, reason: 'Đã nhận đủ mốc BGD-HTK · đang kiểm tra chuyển động.' };
   }
 
   const deltas = [];
@@ -283,32 +276,21 @@ function updateHTKStabilityGate(result) {
   }
   htkPreviousStabilityPoints = current;
   if (deltas.length < 5) {
-    htkStableSince = 0;
-    htkStableFrames = 0;
     htkStableReady = false;
-    return { ready: false, reason: 'Đang kiểm tra độ ổn định của phiếu BGD-HTK…' };
-  }
-  const sorted = [...deltas].sort((a, b) => a - b);
-  const medianMotion = sorted[Math.floor(sorted.length / 2)];
-  if (medianMotion <= HTK_MOTION_THRESHOLD_PX) {
-    if (!htkStableSince) htkStableSince = now;
-    htkStableFrames++;
-  } else {
-    htkStableSince = 0;
-    htkStableFrames = 0;
-    htkStableReady = false;
+    return { ready: false, reason: 'Đang đối chiếu các mốc BGD-HTK…' };
   }
 
-  const elapsed = htkStableSince ? now - htkStableSince : 0;
-  htkStableReady = htkStableFrames >= HTK_STABLE_REQUIRED_FRAMES && elapsed >= HTK_STABLE_REQUIRED_MS;
-  if (htkStableReady) {
-    return { ready: true, reason: `BGD-HTK đã ổn định · giữ đủ ${Math.ceil(HTK_STABLE_REQUIRED_MS / 1000)} giây · sẵn sàng chụp` };
-  }
+  const sorted = [...deltas].sort((a, b) => a - b);
+  const medianMotion = sorted[Math.floor(sorted.length / 2)];
   if (medianMotion > HTK_MOTION_THRESHOLD_PX) {
-    return { ready: false, reason: 'Phiếu BGD-HTK đang di chuyển · giữ điện thoại và phiếu cố định, không rung.' };
+    htkStableReady = false;
+    return { ready: false, reason: 'Phiếu BGD-HTK đang di chuyển · giữ phiếu và điện thoại chắc hơn.' };
   }
-  const remaining = Math.max(0, HTK_STABLE_REQUIRED_MS - elapsed);
-  return { ready: false, reason: `Đã căn đúng mốc BGD-HTK · giữ phiếu yên thêm ${(remaining / 1000).toFixed(1)} giây…` };
+
+  // Ready immediately after one valid frame-to-frame comparison. There is no
+  // elapsed-time requirement or minimum motion-check count.
+  htkStableReady = true;
+  return { ready: true, reason: `BGD-HTK đạt điều kiện · ${result.matchedCornerCount || 0}/4 góc · sẵn sàng chụp` };
 }
 
 function setActiveSessionFormType(formType) {
@@ -398,7 +380,7 @@ function ensureKey(code) {
 function initWorker() {
   if (worker) return worker;
   try {
-    worker = new Worker('./scanner.worker.js?v=1.14');
+    worker = new Worker('./scanner.worker.js?v=1.15');
     worker.onmessage = (event) => {
       const { id, result, error, type } = event.data || {};
       const pending = workerPending.get(id);
@@ -1457,9 +1439,9 @@ async function pollCameraQuality() {
     const result = await askWorker('quality', bitmap, { formType: qualityFormType });
 
     if (qualityFormType === 'BGD-HTK') {
-      // HTK-specific gate: the worker already requires >=3 matched corners,
-      // with the upper-right corner mandatory. This layer additionally checks
-      // real frame-to-frame sheet motion before enabling manual/automatic capture.
+      // HTK-specific gate: the worker requires any >=3 of 4 corners. One
+      // consecutive-frame comparison rejects visible movement; no 2-second
+      // timer and no 3-check counter are used.
       const gate = updateHTKStabilityGate(result);
       const displayResult = { ...result, ok: gate.ready, reason: gate.reason || result.reason };
       updateQualityUI(displayResult);
@@ -1472,9 +1454,8 @@ async function pollCameraQuality() {
         }
       } else {
         stableSince = 0;
-        // A geometrically valid sheet that is still in its stability window is
-        // not a lost sheet. Do not unlock after a completed scan merely because
-        // the next frame is waiting for the HTK hold-still timer again.
+        // A geometrically valid sheet may be waiting for one frame-pair
+        // comparison. Do not unlock a completed scan for this transient state.
         if (!result.ok) {
           badQualityFrames++;
           if (autoLocked && badQualityFrames >= 2) autoLocked = false;
@@ -1529,7 +1510,7 @@ function stopCamera() {
 async function captureAndScan(fromAuto = false) {
   if (!cameraStream || scanBusy) return;
   if (getActiveFormType() === 'BGD-HTK' && !htkStableReady) {
-    toast('Phiếu BGD-HTK cần được giữ cố định trước khi chụp.');
+    toast('Camera đang đối chiếu hai khung hình BGD-HTK. Hãy giữ phiếu yên trong lúc nhận dạng.');
     return;
   }
   const video = $('cameraVideo');

@@ -1,42 +1,35 @@
-# TVL-OMR V1.14
+# TVL-OMR V1.15
 
-## Phạm vi nâng cấp
+## Cập nhật điều kiện chụp tự động BGD-HTK
 
-Bản V1.14 chỉ bổ sung hiệu chỉnh vùng SBD/mã đề và điều kiện chụp dành riêng cho **Phiếu BGD-HTK**. Bộ nhận dạng và quy tắc chấm của **Phiếu BGD-TVL** được giữ nguyên.
+Bản V1.15 chỉ thay đổi điều kiện camera dành cho **Phiếu BGD-HTK**. Bộ nhận dạng hình học, điều kiện chụp và thuật toán chấm **BGD-TVL giữ nguyên**.
 
-## 1. Tăng độ chính xác SBD và mã đề cho BGD-HTK
+### Điều kiện chụp BGD-HTK
 
-- Bổ sung dò 11 vạch chữ nhật đen in cạnh vùng SBD/mã đề trên phiếu HTK.
-- Dùng ít nhất 6/11 vạch phát hiện được để nội suy sai lệch theo từng hàng chữ số.
-- Áp dụng hiệu chỉnh cục bộ vào tọa độ các ô SBD và mã đề trước khi đo độ đậm; không áp dụng sang Phần I, II, III.
-- Nếu không đủ vạch căn, ứng dụng vẫn đọc theo tọa độ chuẩn nhưng ghi cảnh báo để người chấm kiểm tra kỹ SBD và mã đề.
+- Cần tối thiểu **3/4 góc khớp**; chấp nhận bất kỳ tổ hợp 3 góc nào, không bắt buộc góc trên phải.
+- Cần tối thiểu **5/10 mốc vuông lớn** được nhận diện.
+- Đã bỏ yêu cầu giữ phiếu ổn định gần 2 giây.
+- Đã bỏ yêu cầu tối thiểu 3 lần kiểm tra chuyển động.
+- Camera chỉ cần **một cặp khung hình liên tiếp** để so chuyển động. Nếu độ dịch chuyển trung vị không vượt ngưỡng, phiếu được coi là sẵn sàng chụp ngay.
+- Nếu phiếu còn di chuyển rõ giữa hai khung hình, camera tiếp tục chờ cặp khung hình tiếp theo; không cần đợi đủ thời gian cố định.
+- Điều kiện độ nét, tỷ lệ hình học và số mốc vẫn được giữ nguyên.
+- Cơ chế khóa chống chấm lặp và cảnh báo khi phiếu rời khung trước khi nhận dạng hoàn tất vẫn được giữ.
 
-## 2. Điều kiện chụp tự động riêng cho BGD-HTK
+### BGD-TVL
 
-- Cần ít nhất 3/4 góc khớp, bắt buộc có góc trên phải.
-- Cần ít nhất 5/10 mốc vuông lớn nhận diện được.
-- Phiếu phải giữ ổn định gần 2 giây, qua ít nhất 3 lần kiểm tra chuyển động.
-- Nếu mất mốc/góc trước khi đạt ổn định, ứng dụng cảnh báo phiếu bị rút khỏi khung quá nhanh hoặc còn di chuyển.
-- Khi phiếu đã chấm xong, hệ thống chỉ mở khóa để chấm phiếu tiếp theo sau khi nhận thấy phiếu hiện tại thực sự rời khỏi khung; thời gian chờ ổn định không tự mở khóa và không gây chấm lặp.
+Không thay đổi bất kỳ logic nhận dạng, căn góc, thời gian tự chụp hoặc công thức tính điểm nào của BGD-TVL.
 
-## 3. BGD-TVL
-
-- Giữ nguyên cấu hình tọa độ, các neo nội bộ, điều kiện camera và nhánh tự động chụp cũ.
-- Bộ hiệu chỉnh 11 vạch chỉ chạy khi phiên hiện tại dùng BGD-HTK.
-
-## 4. Cài đặt
+### Cài đặt
 
 1. Giải nén toàn bộ thư mục.
 2. Trên Windows, chạy `CHAY_APP_WINDOWS.bat`.
-3. Truy cập `http://localhost:8000` nếu trình duyệt chưa tự mở.
-4. Chọn đúng loại phiếu BGD-HTK trong phiên làm việc trước khi mở camera.
+3. Trên điện thoại, triển khai qua HTTPS và tải lại trang để trình duyệt nạp `app.js?v=1.15` và `scanner.worker.js?v=1.15`.
 
-Khi triển khai trên điện thoại, mở ứng dụng qua HTTPS và tải lại trang sau khi cập nhật để trình duyệt nạp `scanner.worker.js?v=1.14` mới.
+### Kiểm tra kỹ thuật
 
-## 5. Kiểm thử đã thực hiện
-
-- Kiểm tra cú pháp `app.js` và `scanner.worker.js`.
-- Ảnh HTK thực tế đã nắn phối cảnh: nhận diện 11/11 vạch; mã đề mẫu `0404` giữ nguyên 4/4 chữ số; SBD để trống vẫn được đọc là trống.
-- Ảnh HTK mô phỏng cong/lệch cục bộ: nhận diện 11/11 vạch; mã đề `0404` tiếp tục được đọc đúng.
-- Đối chiếu cấu hình BGD-TVL giữa V1.13 và V1.14: giữ nguyên.
-- Chưa thể xác nhận hành vi camera trực tiếp trên từng model điện thoại; cần thử phiếu thực tế trước khi chấm chính thức.
+- Đã kiểm tra cú pháp `app.js` và `scanner.worker.js`.
+- Kiểm tra logic worker: mọi tổ hợp 3/4 góc, kể cả không có góc trên phải, được chấp nhận nếu đủ mốc, độ nét và tỷ lệ hình học.
+- Kiểm tra gate HTK: khung đầu tiên chỉ lưu mốc; khung thứ hai ổn định được phép chụp ngay, không đợi timer hoặc bộ đếm 3 lần.
+- Kiểm tra tình huống phiếu đang di chuyển: gate từ chối cặp khung hình có dịch chuyển lớn và chấp nhận cặp tiếp theo khi đã đứng yên.
+- Nhánh xử lý BGD-TVL được giữ nguyên.
+- Chưa kiểm thử trực tiếp camera trên điện thoại Xiaomi của người dùng.
