@@ -64,6 +64,12 @@ function getActiveSession() {
   return sessions.find(s => s.id === activeSessionId) || null;
 }
 
+function getActiveFormType() {
+  const session = getActiveSession();
+  const value = session?.formType || activeFormType;
+  return Object.prototype.hasOwnProperty.call(FORM_TYPES, value) ? value : 'BGD-TVL';
+}
+
 function getRecordSession(record) {
   return sessions.find(s => s.id === record?.sessionId) || null;
 }
@@ -191,7 +197,12 @@ function renderSessionSelect() {
   select.innerHTML = sessions.map(s => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)} · ${escapeHtml(s.subject)} · ${escapeHtml(FORM_TYPES[s.formType || 'BGD-TVL'])}</option>`).join('');
   select.value = activeSessionId;
   const activeSession = getActiveSession();
-  $('activeSessionSummary').innerHTML = `<b>${escapeHtml(activeSession?.name || 'Phiên làm việc')}</b><span>${escapeHtml(config.subject)} · ${escapeHtml(FORM_TYPES[activeFormType] || FORM_TYPES['BGD-TVL'])} · ${records.filter(r => r.sessionId === activeSessionId).length} phiếu đã chấm</span>`;
+  // Keep the session's stored template as the single source of truth.
+  activeFormType = Object.prototype.hasOwnProperty.call(FORM_TYPES, activeSession?.formType)
+    ? activeSession.formType : 'BGD-TVL';
+  const activeFormSelect = $('activeSessionFormSelect');
+  if (activeFormSelect) activeFormSelect.value = activeFormType;
+  $('activeSessionSummary').innerHTML = `<b>${escapeHtml(activeSession?.name || 'Phiên làm việc')}</b><span>${escapeHtml(config.subject)} · ${escapeHtml(FORM_TYPES[activeFormType])} · ${records.filter(r => r.sessionId === activeSessionId).length} phiếu đã chấm</span>`;
   document.body.dataset.formType = activeFormType;
   // Keep the active session and subject visible on the scan screen.
   const scanSessionName = $('scanSessionName');
@@ -202,6 +213,27 @@ function renderSessionSelect() {
   if (scanSessionName) { scanSessionName.textContent = sessionNameText; scanSessionName.title = sessionNameText; }
   if (scanSubjectName) { scanSubjectName.textContent = subjectText; scanSubjectName.title = subjectText; }
   if (scanTemplateName) { scanTemplateName.textContent = FORM_TYPES[activeFormType] || FORM_TYPES['BGD-TVL']; scanTemplateName.title = scanTemplateName.textContent; }
+}
+
+function setActiveSessionFormType(formType) {
+  const session = getActiveSession();
+  if (!session) return;
+  const next = Object.prototype.hasOwnProperty.call(FORM_TYPES, formType) ? formType : 'BGD-TVL';
+  if (session.formType === next && activeFormType === next) return;
+  // Persist the selected geometry profile on the active session itself.
+  session.formType = next;
+  activeFormType = next;
+  saveState();
+  renderSessionSelect();
+  // Refresh both the visual guide and quality gate with the newly selected
+  // geometry. This also handles changing the form while the camera is open.
+  stableSince = 0;
+  autoLocked = false;
+  if (cameraStream) layoutCameraGuide();
+  if ($('cameraSubline')) $('cameraSubline').textContent = cameraStream
+    ? `Đang nhận dạng theo ${FORM_TYPES[next]} · nguồn camera nguyên bản`
+    : `Mẫu phiếu đang chọn: ${FORM_TYPES[next]}`;
+  toast(`Đã chọn ${FORM_TYPES[next]} cho phiên “${session.name}”.`);
 }
 
 function switchSession(sessionId) {
@@ -216,6 +248,9 @@ function switchSession(sessionId) {
   renderRosterSummary();
   recalculateAll();
   saveState();
+  stableSince = 0;
+  autoLocked = false;
+  if (cameraStream) layoutCameraGuide();
   toast(`Đã chuyển sang ${getActiveSession()?.name || 'phiên làm việc'}.`);
 }
 
@@ -265,7 +300,7 @@ function ensureKey(code) {
 function initWorker() {
   if (worker) return worker;
   try {
-    worker = new Worker('./scanner.worker.js');
+    worker = new Worker('./scanner.worker.js?v=1.13');
     worker.onmessage = (event) => {
       const { id, result, error, type } = event.data || {};
       const pending = workerPending.get(id);
@@ -1097,17 +1132,21 @@ async function processPhoto(bitmap, originalBlob, filename, options = {}) {
   try {
     const id = options.id || recordId();
     const previousRecord = records.find(r => r.id === id);
-    const formType = options.formType || previousRecord?.formType || getActiveSession()?.formType || activeFormType || 'BGD-TVL';
+    // Freeze the exact session + form profile before awaiting the worker. This
+    // prevents a UI/session change from mixing HTK geometry with TVL metadata.
     const sessionForScan = previousRecord ? getRecordSession(previousRecord) : getActiveSession();
+    const sessionIdForScan = previousRecord?.sessionId || sessionForScan?.id || activeSessionId;
+    const requestedFormType = options.formType || previousRecord?.formType || sessionForScan?.formType || activeFormType || 'BGD-TVL';
+    const formType = Object.prototype.hasOwnProperty.call(FORM_TYPES, requestedFormType) ? requestedFormType : 'BGD-TVL';
     const scanConfig = sessionForScan?.config || config;
     const scanKeys = sessionForScan?.answerKeys || answerKeys;
+    const scanSubject = previousRecord?.subject || sessionForScan?.subject || scanConfig.subject || config.subject;
     const scan = await askWorker('scan', bitmap, { ...(Number.isInteger(options.orientation) ? { orientation: options.orientation } : {}), activeCounts: { p1: scanConfig.p1, p2: scanConfig.p2, p3: scanConfig.p3 }, answerKeys: clone(scanKeys), formType });
     const context = options.preserveContext && previousRecord
       ? { room: previousRecord.room, className: previousRecord.className, formType,
-          sessionId: previousRecord.sessionId || sessionForScan?.id || activeSessionId,
-          subject: previousRecord.subject || sessionForScan?.subject || scanConfig.subject }
+          sessionId: sessionIdForScan, subject: scanSubject }
       : { room: $('scanRoom')?.value.trim() || '', className: $('scanClass')?.value.trim() || '', formType,
-          sessionId: activeSessionId, subject: sessionForScan?.subject || scanConfig.subject || config.subject };
+          sessionId: sessionIdForScan, subject: scanSubject };
     const record = resultFromScan(scan, id, filename || 'phieu.jpg', context);
     record.originalHash = await fingerprintBlob(originalBlob);
     record.sheetSignature = buildSheetSignature(record);
@@ -1225,7 +1264,8 @@ function updateQualityUI(result) {
   });
   $('guideCenter')?.classList.toggle('is-ready', !!result.ok);
   $('captureBtn').disabled = !cameraStream || !result.ok || scanBusy;
-  $('markerQuality').textContent = result.fiducialCount ? `${result.fiducialCount}/8 mốc ngoài` : result.markerCount ? `${result.markerCount} mốc` : 'Chưa thấy';
+  const expectedMarkers = Number(result.expectedFiducials) || (result.formType === 'BGD-HTK' ? 10 : 8);
+  $('markerQuality').textContent = result.fiducialCount ? `${result.fiducialCount}/${expectedMarkers} mốc ngoài · ${result.formLabel || FORM_TYPES[result.formType] || FORM_TYPES[getActiveFormType()]}` : result.markerCount ? `${result.markerCount} ứng viên · ${FORM_TYPES[result.formType] || FORM_TYPES[getActiveFormType()]}` : `Chưa thấy mốc · ${FORM_TYPES[result.formType] || FORM_TYPES[getActiveFormType()]}`;
   $('sharpnessQuality').textContent = result.sharpness ? `${result.sharpness} ${result.sharpness > 16 ? '· đạt' : '· mờ'}` : 'Chưa có';
   const matched = Number(result.matchedCornerCount ?? cornerMatches.filter(Boolean).length);
   $('alignQuality').textContent = result.ok ? `Đủ ${matched}/4 góc · sẵn sàng` : `Khớp ${matched}/4 góc`;
@@ -1254,15 +1294,22 @@ function layoutCameraGuide() {
   video.style.objectFit = 'contain';
   video.style.objectPosition = 'center center';
 
-  const sheetRatio = 1863 / 2705;
-  const guideW = Math.min(contentW * 0.90, contentH * 0.90 * sheetRatio);
+  const formType = getActiveFormType();
+  const sheetRatio = formType === 'BGD-HTK' ? (2048 / 2924) : (1863 / 2705);
+  // HTK's outer fiducials are nearer to the paper edge than TVL's. Keep this
+  // visual guide in sync with the worker's profile-specific target geometry.
+  const guideScale = formType === 'BGD-HTK' ? 0.98 : 0.90;
+  const guideW = Math.min(contentW * guideScale, contentH * guideScale * sheetRatio);
   const guideH = guideW / sheetRatio;
   guide.style.width = `${guideW}px`;
   guide.style.height = `${guideH}px`;
+  // Prevent CSS max-width rules from shrinking the guide after its dimensions
+  // have been calculated. Worker corner targets use the same 98% HTK geometry.
+  guide.style.maxWidth = 'none';
   guide.style.left = `${contentLeft + (contentW - guideW) / 2}px`;
   guide.style.top = `${contentTop + (contentH - guideH) / 2}px`;
 
-  $('cameraSubline').textContent = `Nguồn camera nguyên bản ${video.videoWidth}×${video.videoHeight} · không xoay`;
+  $('cameraSubline').textContent = `${FORM_TYPES[formType] || 'Phiếu đang chọn'} · nguồn camera nguyên bản ${video.videoWidth}×${video.videoHeight} · không xoay`;
 }
 
 async function startCamera() {
@@ -1286,6 +1333,7 @@ async function startCamera() {
     }
     document.body.classList.add('camera-live');
     layoutCameraGuide();
+    $('cameraSubline').textContent = `Đang nhận dạng theo ${FORM_TYPES[getActiveFormType()]} · nguồn camera nguyên bản ${cameraVideo.videoWidth}×${cameraVideo.videoHeight} · không xoay`;
     $('startCameraBtn').disabled = true;
     $('stopCameraBtn').disabled = false;
     $('captureBtn').disabled = true;
@@ -1306,7 +1354,8 @@ async function pollCameraQuality() {
   qualityBusy = true;
   try {
     const bitmap = await createImageBitmap($('cameraVideo'));
-    const result = await askWorker('quality', bitmap, { formType: activeFormType });
+    const qualityFormType = getActiveFormType();
+    const result = await askWorker('quality', bitmap, { formType: qualityFormType });
     updateQualityUI(result);
     if (result.ok) {
       badQualityFrames = 0;
@@ -1783,6 +1832,7 @@ function wireEvents() {
   document.querySelectorAll('.step[data-step]').forEach(el => el.addEventListener('click', () => goToStep(el.dataset.step)));
   document.querySelectorAll('[data-goto]').forEach(el => el.addEventListener('click', () => goToStep(el.dataset.goto)));
   $('sessionSelect').addEventListener('change', () => switchSession($('sessionSelect').value));
+  $('activeSessionFormSelect').addEventListener('change', () => setActiveSessionFormType($('activeSessionFormSelect').value));
   $('newSessionSubjectSelect').addEventListener('change', renderNewSessionFields);
   $('createSessionBtn').addEventListener('click', createNewSession);
   $('keyCodeSelect').addEventListener('change', () => changeKeyCode($('keyCodeSelect').value));

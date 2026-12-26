@@ -5,17 +5,17 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#123b34">
   <meta name="description" content="Ứng dụng chấm phiếu trắc nghiệm bằng camera, hỗ trợ phiếu BGD-TVL và BGD-HTK.">
-  <title>TVL-OMR · V1.11</title>
-  <link rel="stylesheet" href="styles.css">
+  <title>TVL-OMR · V1.13</title>
+  <link rel="stylesheet" href="styles.css?v=1.13">
   <script defer src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
-  <script defer src="app.js"></script>
+  <script defer src="app.js?v=1.13"></script>
 </head>
 <body>
   <header class="topbar">
     <a class="brand" href="#" aria-label="TVL-OMR">
       <span class="brand-mark">T</span>
-      <span><b>TVL-OMR <i class="version-badge">V1.11</i></b><small>TRỢ LÝ CHẤM TRẮC NGHIỆM</small></span>
+      <span><b>TVL-OMR <i class="version-badge">V1.13</i></b><small>TRỢ LÝ CHẤM TRẮC NGHIỆM</small></span>
     </a>
     <div class="topbar-right">
       <span class="privacy-pill"><i></i> Xử lý tại thiết bị</span>
@@ -52,7 +52,7 @@
           <div class="session-new-title">Tạo phiên làm việc mới</div>
           <label>Tên phiên<input id="newSessionName" class="control" maxlength="70" placeholder="VD: Kiểm tra học kỳ I - 12A"></label>
           <label>Môn thi<select id="newSessionSubjectSelect" class="control"></select></label>
-          <label>Loại phiếu<select id="newSessionFormSelect" class="control"><option value="BGD-TVL">Phiếu BGD-TVL</option><option value="BGD-HTK">Phiếu BGD-HTK</option></select></label>
+          <label>Loại phiếu cho phiên mới<select id="newSessionFormSelect" class="control"><option value="BGD-TVL">Phiếu BGD-TVL</option><option value="BGD-HTK">Phiếu BGD-HTK</option></select></label>
           <button id="createSessionBtn" class="button button-primary" type="button">＋ Tạo phiên mới</button>
         </div>
         <div id="newCustomFields" class="new-custom-fields" hidden>
@@ -73,6 +73,12 @@
           <div class="panel-kicker">CẤU HÌNH BÀI THI</div>
           <div class="subject-primary">
             <div class="active-session-card" id="activeSessionSummary"></div>
+            <label class="active-form-field" for="activeSessionFormSelect">Loại phiếu đang dùng cho phiên này
+              <select id="activeSessionFormSelect" class="control" aria-label="Loại phiếu của phiên đang mở">
+                <option value="BGD-TVL">Phiếu BGD-TVL</option>
+                <option value="BGD-HTK">Phiếu BGD-HTK</option>
+              </select>
+            </label>
             <div class="subject-summary" id="subjectSummary"></div>
             <div class="subject-count-block">
               <div class="panel-kicker">SỐ CÂU SỬ DỤNG · KHÓA THEO MÔN</div>

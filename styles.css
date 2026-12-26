@@ -635,3 +635,9 @@ body[data-form-type="BGD-HTK"] .guide-corner.bl{left:calc(3.20% - 28px)!importan
 #newSessionFormSelect{font-weight:700;border-color:#b9d1c2;background:#f5faf6;}
 #scanTemplateName{display:block;color:#b7dba6;font-size:10px;font-weight:700;margin-top:2px;}
 @media(max-width:700px){#scanTemplateName{font-size:9px;}}
+
+
+/* V1.12: select the template for the currently open session (not only new sessions). */
+.active-form-field{display:grid;gap:6px;margin:0 0 12px;font-size:12px;font-weight:750;color:#52685e;}
+.active-form-field .control{width:100%;min-height:42px;font-size:15px;font-weight:700;border:1px solid #c9ded2;background:#fff;border-radius:9px;padding:8px 11px;color:#174d3d;}
+@media(max-width:640px){.active-form-field{font-size:13px;margin-bottom:10px}.active-form-field .control{min-height:46px;font-size:16px}}

@@ -72,6 +72,12 @@ const TEMPLATE_PROFILES = {
     p3Y: [2246, 2301, 2357, 2412, 2466, 2521, 2576, 2630, 2685, 2741],
     p3MinusY: 2137, p3CommaY: 2192,
     localAnchorMinimum: 0,
+    // HTK fiducials are visibly smaller than TVL fiducials on the printed
+    // artwork. On a phone preview (downscaled to 720 px) they can be 8–11 px
+    // when the sheet is held slightly farther from the lens.
+    detection: { threshold: 115, minSideRatio: 0.003, minSideFloor: 4, minDensity: 0.80, minSquareRatio: 0.72, maxSquareRatio: 1.38 },
+    cameraMinFiducials: 5,
+    cameraGuideScale: 0.98,
     scoreOverlay: 'header-banner'
   }
 };
@@ -121,7 +127,7 @@ function grayscale(imageData) {
   return g;
 }
 
-function connectedSquareComponents(gray, w, h, threshold, minSide, maxSide, minRatio = 0.74, maxRatio = 1.28) {
+function connectedSquareComponents(gray, w, h, threshold, minSide, maxSide, minRatio = 0.74, maxRatio = 1.28, minDensity = 0.68) {
   const n = w * h;
   const seen = new Uint8Array(n);
   const queue = new Int32Array(n); 
@@ -147,7 +153,7 @@ function connectedSquareComponents(gray, w, h, threshold, minSide, maxSide, minR
     if (area > maxSide * maxSide * 2.5 || bw < minSide || bh < minSide || bw > maxSide || bh > maxSide) continue;
     const ratio = bw / bh;
     const density = area / (bw * bh);
-    if (ratio < minRatio || ratio > maxRatio || density < 0.68) continue;
+    if (ratio < minRatio || ratio > maxRatio || density < minDensity) continue;
     out.push({ x: minX + bw / 2, y: minY + bh / 2, w: bw, h: bh, area, density });
   }
   return out;
@@ -168,12 +174,15 @@ function clusterBySize(items) {
   return clusters.sort((a, b) => b.mean - a.mean);
 }
 
-function detectFiducials(imageData) {
+function detectFiducials(imageData, profile = getTemplateProfile()) {
   const g = grayscale(imageData), w = imageData.width, h = imageData.height;
-  // The outer black squares are larger than the small block anchors. A scale-
-  // relative minimum separates them even when the phone image is downsized.
-  const minOuterSide = Math.max(8, Math.round(w * 0.017));
-  const components = connectedSquareComponents(g, w, h, 105, minOuterSide, Math.max(60, Math.round(w * 0.065)), 0.58, 1.58);
+  // Fiducial size is profile-specific: HTK's large squares are smaller than
+  // TVL's when expressed relative to the sheet width. A lower floor is needed
+  // for live phone frames where the sheet occupies only 70–90% of the image.
+  const detection = profile.detection || {};
+  const threshold = Number.isFinite(detection.threshold) ? detection.threshold : 105;
+  const minOuterSide = Math.max(detection.minSideFloor || 8, Math.round(w * (detection.minSideRatio || 0.017)));
+  const components = connectedSquareComponents(g, w, h, threshold, minOuterSide, Math.max(60, Math.round(w * 0.065)), detection.minSquareRatio || 0.58, detection.maxSquareRatio || 1.58, detection.minDensity || 0.68);
   const clusters = clusterBySize(components);
   if (!clusters.length) return { gray: g, markers: [], components };
   // Perspective makes the far-side fiducials smaller. Merge nearby size bands
@@ -212,7 +221,7 @@ function chooseOrientation(bitmap, maxWidth, angles = [0, 90, 180, 270], profile
   let best = null;
   for (const angle of angles) {
     const item = makeRotatedData(bitmap, angle, maxWidth);
-    const detected = detectFiducials(item.image);
+    const detected = detectFiducials(item.image, profile);
     const score = orientationScore(detected.markers, item.w, item.h, profile);
     if (!best || score > best.score) best = { ...item, ...detected, angle, score };
   }
@@ -307,8 +316,8 @@ function getOuterFiducialPairs(markers, profile = getTemplateProfile()) {
 function matchCameraCorners(pairs, w, h, profile = getTemplateProfile()) {
   const targets = getCameraGuideTargets(w, h, profile);
   const byCorner = new Map(pairs.filter(p => p.corner != null).map(p => [p.corner, p]));
-  const toleranceX = Math.max(13, (targets[1].x - targets[0].x) * 0.055);
-  const toleranceY = Math.max(13, (targets[3].y - targets[0].y) * 0.04);
+  const toleranceX = Math.max(13, (targets[1].x - targets[0].x) * (profile.key === 'BGD-HTK' ? 0.085 : 0.055));
+  const toleranceY = Math.max(13, (targets[3].y - targets[0].y) * (profile.key === 'BGD-HTK' ? 0.08 : 0.04));
   return [0, 1, 2, 3].map(index => {
     const pair = byCorner.get(index);
     if (!pair) return false;
@@ -352,10 +361,12 @@ function warpToTemplate(input, pairs, profile = getTemplateProfile()) {
 }
 
 function getCameraGuideTargets(w, h, profile = getTemplateProfile()) {
-  // The target boxes are centred on the actual four outer black-marker
-  // centres of the supplied sheet (not on the paper's outer edge).
+  // Match the on-screen guide to the actual sheet fiducials. HTK markers sit
+  // very close to the print edge, so a 90% guide was too inset and produced
+  // false 0/4 corner matches even when all 10 markers were detected.
   const ratio = profile.form.w / profile.form.h;
-  const guideW = Math.min(w * 0.90, h * 0.90 * ratio);
+  const guideScale = profile.cameraGuideScale || 0.90;
+  const guideW = Math.min(w * guideScale, h * guideScale * ratio);
   const guideH = guideW / ratio;
   const left = (w - guideW) / 2, top = (h - guideH) / 2;
   const cornerMarkers = profile.outerMarkers.filter(m => m[2] != null).sort((a, b) => a[2] - b[2]);
@@ -673,32 +684,43 @@ function analyzeBlur(gray, w, h) {
 
 function qualityForBitmap(bitmap, formType = 'BGD-TVL') {
   const profile = getTemplateProfile(formType);
-  // Live camera uses one fixed orientation only: 0 degrees. This prevents the
-  // sheet from being silently turned between preview, captured original and
-  // OMR analysis. File uploads still use full orientation detection below.
+  // Keep the camera frame's native pixel order and dimensions. The guide and
+  // marker tests work in the source coordinate system; no forced rotation.
   const best = chooseOrientation(bitmap, 720, [0], profile);
   const blur = analyzeBlur(best.gray, best.w, best.h);
   const pairs = getOuterFiducialPairs(best.markers, profile);
   const cornerMatches = matchCameraCorners(pairs, best.w, best.h, profile);
   const matchedCornerCount = cornerMatches.filter(Boolean).length;
-  const allCornersMatched = matchedCornerCount === 4;
   const enoughCornersMatched = matchedCornerCount >= 3;
   const markerCount = best.markers.length;
+  const expectedMarkers = profile.outerMarkers.length;
   const xs = pairs.map(p => p.x), ys = pairs.map(p => p.y);
   const ratio = xs.length >= 2 && ys.length >= 2
     ? (Math.max(...xs) - Math.min(...xs)) / Math.max(1, Math.max(...ys) - Math.min(...ys)) : 0;
-  const enoughFiducials = pairs.length >= 5;
-  const portraitFeed = bitmap.height > bitmap.width;
-  const ok = portraitFeed && enoughFiducials && enoughCornersMatched && best.score > 5 && blur > 16 && ratio > 0.48 && ratio < 0.88;
+  const minFiducials = profile.cameraMinFiducials || 5;
+  const enoughFiducials = pairs.length >= minFiducials;
+  const ok = enoughFiducials && enoughCornersMatched && best.score > 5
+    && blur > 16 && ratio > 0.48 && ratio < 0.88;
+  let reason;
+  if (!enoughFiducials) {
+    reason = profile.key === 'BGD-HTK'
+      ? `Chưa nhận đủ mốc vuông lớn của BGD-HTK · ${pairs.length}/${expectedMarkers} mốc (cần ít nhất ${minFiducials})`
+      : `Chưa thấy đủ các ô vuông đen lớn/nhỏ để canh phiếu · ${pairs.length}/${expectedMarkers} mốc ngoài`;
+  } else if (!enoughCornersMatched) {
+    reason = `Đã nhận ${pairs.length}/${expectedMarkers} mốc · hãy canh ít nhất 3/4 góc (hiện ${matchedCornerCount}/4)`;
+  } else if (blur <= 16) {
+    reason = 'Đã nhận mốc và khớp góc nhưng ảnh chưa đủ nét, giữ máy chắc hơn';
+  } else if (best.score <= 5 || ratio <= 0.48 || ratio >= 0.88) {
+    reason = 'Tư thế phiếu chưa khớp mẫu đã chọn; giữ nguyên hướng nguồn và căn trọn phiếu vào khung';
+  } else {
+    reason = `Đã khớp ${matchedCornerCount}/4 góc · ${pairs.length}/${expectedMarkers} mốc · ${profile.label} · sẵn sàng`;
+  }
   return {
-    ok, markerCount, fiducialCount: pairs.length, sharpness: Math.round(blur), orientation: 0,
-    cornerMatches, matchedCornerCount, allCornersMatched, enoughCornersMatched,
-    reason: !portraitFeed ? 'Khung hình camera chưa được chuẩn hóa sang chiều dọc; hãy mở lại camera.'
-      : pairs.length < 5 ? 'Chưa thấy đủ các ô vuông đen lớn/nhỏ để canh phiếu'
-      : !enoughCornersMatched ? `Canh ít nhất 3/4 góc · hiện khớp ${matchedCornerCount}/4`
-      : blur <= 16 ? 'Đã khớp ít nhất 3 góc nhưng ảnh chưa đủ nét, giữ máy chắc hơn'
-      : best.score <= 5 || ratio <= 0.48 || ratio >= 0.88 ? 'Phiếu chưa nằm đúng khung dọc, hãy căn chỉnh lại'
-      : `Đã khớp ${matchedCornerCount}/4 góc · ${pairs.length}/8 mốc định vị · sẵn sàng`
+    ok, formType: profile.key, formLabel: profile.label,
+    markerCount, fiducialCount: pairs.length, expectedFiducials: expectedMarkers,
+    minimumFiducials: minFiducials, sharpness: Math.round(blur), orientation: 0,
+    cornerMatches, matchedCornerCount, enoughCornersMatched,
+    ratio: Number(ratio.toFixed(3)), reason
   };
 }
 
@@ -732,7 +754,7 @@ async function scanBitmap(bitmap, preferredOrientation = null, requestedCounts =
   const best = chooseOrientation(bitmap, 1400, angles, profile);
   const warnings = [];
   const fiducials = getOuterFiducialPairs(best.markers, profile);
-  const minimumFiducials = profile.key === 'BGD-HTK' ? 6 : 5;
+  const minimumFiducials = profile.cameraMinFiducials || 5;
   if (fiducials.length < minimumFiducials || best.score < 1) {
     addWarning(warnings, `Chỉ nhận diện được ${fiducials.length}/${profile.outerMarkers.length} mốc định vị ngoài; cần chụp lại hoặc rà soát thủ công.`);
     return { valid: false, warnings, markerCount: best.markers.length, fiducialCount: fiducials.length, orientation: best.angle, answers: null, overlayBlob: null, warpedBlob: null };
