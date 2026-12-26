@@ -52,6 +52,7 @@ let dbPromise = null;
 let audioCtx = null;
 let toastTimer = null;
 let resultImageObjectUrl = null;
+let lastScanRecordId = null;
 
 function makeSessionId() {
   return `SES-${Date.now()}-${Math.floor(Math.random() * 9000 + 1000)}`;
@@ -184,7 +185,15 @@ function renderSessionSelect() {
   if (!select) return;
   select.innerHTML = sessions.map(s => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)} · ${escapeHtml(s.subject)}</option>`).join('');
   select.value = activeSessionId;
-  $('activeSessionSummary').innerHTML = `<b>${escapeHtml(getActiveSession()?.name || 'Phiên làm việc')}</b><span>${escapeHtml(config.subject)} · ${records.filter(r => r.sessionId === activeSessionId).length} phiếu đã chấm</span>`;
+  const activeSession = getActiveSession();
+  $('activeSessionSummary').innerHTML = `<b>${escapeHtml(activeSession?.name || 'Phiên làm việc')}</b><span>${escapeHtml(config.subject)} · ${records.filter(r => r.sessionId === activeSessionId).length} phiếu đã chấm</span>`;
+  // Keep the active session and subject visible on the scan screen.
+  const scanSessionName = $('scanSessionName');
+  const scanSubjectName = $('scanSubjectName');
+  const sessionNameText = activeSession?.name || 'Chưa chọn phiên';
+  const subjectText = config.subject || activeSession?.subject || 'Chưa chọn môn';
+  if (scanSessionName) { scanSessionName.textContent = sessionNameText; scanSessionName.title = sessionNameText; }
+  if (scanSubjectName) { scanSubjectName.textContent = subjectText; scanSubjectName.title = subjectText; }
 }
 
 function switchSession(sessionId) {
@@ -1008,23 +1017,77 @@ async function processPhoto(bitmap, originalBlob, filename, options = {}) {
   } finally { scanBusy = false; }
 }
 
+function recordsForLastScanPreview(record) {
+  const sessionId = record?.sessionId || activeSessionId;
+  return records
+    .filter(r => r.sessionId === sessionId)
+    .slice()
+    .sort((a, b) => {
+      const ta = Date.parse(a.createdAt || '') || 0;
+      const tb = Date.parse(b.createdAt || '') || 0;
+      return ta - tb;
+    });
+}
+
+async function navigateLastScan(direction) {
+  const current = records.find(r => r.id === lastScanRecordId);
+  if (!current) return;
+  const list = recordsForLastScanPreview(current);
+  const currentIndex = list.findIndex(r => r.id === current.id);
+  const next = list[currentIndex + direction];
+  if (!next) return;
+  try {
+    const image = await getImage(next.id);
+    const blob = image?.overlay || image?.warped || image?.original || null;
+    await renderLastScan(next, blob);
+  } catch (error) {
+    console.error(error);
+    toast('Không mở được ảnh phiếu đã lưu.');
+  }
+}
+
 async function renderLastScan(record, blob) {
   const host = $('lastScanCard');
-  if (!blob) {
+  if (!record) {
+    lastScanRecordId = null;
     host.className = 'last-scan empty-state';
-    host.innerHTML = '<div class="empty-icon">▧</div><b>Không tạo được ảnh overlay</b><span>Vẫn có thể sửa và rà soát thông tin phiếu.</span>';
+    host.innerHTML = '<div class="empty-icon">▧</div><b>Chưa có phiếu</b>';
     return;
   }
+
+  lastScanRecordId = record.id;
+  const list = recordsForLastScanPreview(record);
+  const currentIndex = Math.max(0, list.findIndex(r => r.id === record.id));
   const old = host.querySelector('img');
   if (old?.dataset.objectUrl) URL.revokeObjectURL(old.dataset.objectUrl);
-  const url = URL.createObjectURL(blob);
+  const url = blob ? URL.createObjectURL(blob) : '';
   host.className = 'last-scan';
-  const recordConfig = getRecordConfig(record);
-  const p3Audit = recordConfig.p3 && record.p3Details?.length
-    ? `<small class="last-p3-audit"><b>Phần III:</b> ${record.p3Details.map(d => { const states = d.columnStatuses || d.digitStatuses || []; const values = d.candidateTokensByColumn || d.tokensByColumn || d.candidateDigitsByColumn || d.digitsByColumn || []; const cols = values.map((v, i) => v == null ? '·' : ['UNCERTAIN', 'DOUBLE'].includes(states[i]) ? `${v}?` : v).join(' | '); const guessed = d.candidateAnswer ? ` (dự đoán ${d.candidateAnswer})` : ''; return `C${d.question}: bốn cột [${escapeHtml(cols)}] → ${escapeHtml(d.scannedRaw || 'chưa chốt')}${escapeHtml(guessed)} / đáp án ${escapeHtml(d.expectedRaw || '—')} ${d.result === 'CORRECT' ? '✓' : d.result === 'WRONG' ? '✕' : d.result === 'NO_READ' ? '…' : '?'}`; }).join(' · ')}</small>`
-    : '';
-  host.innerHTML = `<img alt="Ảnh phiếu đã chấm" src="${url}" data-object-url="${url}"><b>SBD ${escapeHtml(record.sbd || 'Chưa đọc rõ')} · Mã đề ${escapeHtml(record.examCode || '????')}</b><span>${record.score == null ? 'Chưa tính được điểm' : `Điểm ${record.score.toFixed(2)}/${Number(record.maxScore ?? 10).toFixed(2)}`} · ${record.warnings.length ? `${record.warnings.length} cảnh báo` : 'Không có cảnh báo'}</span>${p3Audit}<small class="overlay-legend"><b>✕ màu tím</b>: ô đã tô nhưng sai so với đáp án chuẩn · vòng xanh: lựa chọn được nhận diện.</small><button class="text-button" id="editLastScanBtn" type="button">Sửa kết quả phiếu này →</button>`;
-  $('editLastScanBtn').addEventListener('click', () => openEdit(record.id));
+
+  const scoreText = Number.isFinite(Number(record.score)) && record.score != null
+    ? Number(record.score).toFixed(2)
+    : '—';
+  const maxScore = Number.isFinite(Number(record.maxScore)) ? Number(record.maxScore).toFixed(2) : '10.00';
+  const imageMarkup = url
+    ? `<img alt="Ảnh phiếu đã chấm" src="${url}" data-object-url="${url}">`
+    : '<div class="last-scan-no-image">Không còn ảnh lưu cho phiếu này</div>';
+
+  host.innerHTML = `
+    <div class="last-scan-nav" aria-label="Điều hướng phiếu đã chấm">
+      <button class="last-scan-nav-btn" id="lastScanPrevBtn" type="button" ${currentIndex <= 0 ? 'disabled' : ''}>‹ Phiếu trước</button>
+      <span class="last-scan-position">${list.length ? currentIndex + 1 : 0}/${list.length}</span>
+      <button class="last-scan-nav-btn" id="lastScanNextBtn" type="button" ${currentIndex >= list.length - 1 ? 'disabled' : ''}>Phiếu sau ›</button>
+    </div>
+    ${imageMarkup}
+    <div class="last-scan-meta">
+      <div class="last-scan-meta-item"><small>SBD</small><b>${escapeHtml(record.sbd || '—')}</b></div>
+      <div class="last-scan-meta-item"><small>MÃ ĐỀ</small><b>${escapeHtml(record.examCode || '—')}</b></div>
+      <div class="last-scan-meta-item last-scan-score"><small>ĐIỂM</small><b>${scoreText}</b><em>/${maxScore}</em></div>
+    </div>
+    <button class="button button-primary last-scan-edit" id="editLastScanBtn" type="button">Sửa kết quả phiếu này</button>`;
+
+  $('lastScanPrevBtn')?.addEventListener('click', () => navigateLastScan(-1));
+  $('lastScanNextBtn')?.addEventListener('click', () => navigateLastScan(1));
+  $('editLastScanBtn')?.addEventListener('click', () => openEdit(record.id));
 }
 
 function updateScanCounters() {
@@ -1556,8 +1619,11 @@ async function clearResults() {
   saveState();
   try { for (const id of ids) await deleteImage(id); } catch (_) {}
   updateResultsUI();
+  lastScanRecordId = null;
+  const oldPreview = $('lastScanCard').querySelector('img');
+  if (oldPreview?.dataset.objectUrl) URL.revokeObjectURL(oldPreview.dataset.objectUrl);
   $('lastScanCard').className = 'last-scan empty-state';
-  $('lastScanCard').innerHTML = '<div class="empty-icon">▧</div><b>Chưa có phiếu</b><span>Ảnh và kết quả sẽ xuất hiện tại đây.</span>';
+  $('lastScanCard').innerHTML = '<div class="empty-icon">▧</div><b>Chưa có phiếu</b>';
   renderSessionSelect();
   toast('Đã xóa kết quả của phiên hiện tại.');
 }
@@ -1568,7 +1634,8 @@ async function restoreLastScan() {
   const last = activeRecords[activeRecords.length - 1];
   try {
     const item = await getImage(last.id);
-    if (item?.overlay) await renderLastScan(last, item.overlay);
+    const blob = item?.overlay || item?.warped || item?.original || null;
+    await renderLastScan(last, blob);
   } catch (_) {}
 }
 

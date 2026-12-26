@@ -1,4 +1,37 @@
-# TVL-OMR – Phiên bản V1.6
+# TVL-OMR – Phiên bản V1.8
+
+## Thay đổi V1.8
+- Bỏ tiêu đề hướng dẫn “Đưa phiếu vào khung camera” và đoạn mô tả dài “Đặt trọn phiếu vào vùng camera…” ở màn Chấm bài để giảm phần chữ chiếm diện tích.
+- Khu vực **Phiếu vừa chấm** có nút **Phiếu trước / Phiếu sau**, duyệt các phiếu theo thứ tự thời gian trong cùng phiên làm việc; vị trí hiển thị dạng `x/y`.
+- Thẻ phiếu chỉ giữ ảnh đã chấm, SBD, mã đề, điểm và nút **Sửa kết quả phiếu này**. Đã bỏ chú thích overlay, ghi chú cảnh báo và bảng kiểm tra Phần III khỏi khu vực này.
+- Điểm được phóng lớn, tô đỏ để dễ quan sát; ảnh giữ tỷ lệ gốc và có giới hạn chiều cao để thẻ không quá dài trên điện thoại.
+- Điều hướng trước/sau lấy ảnh overlay theo ID phiếu; nếu overlay không còn thì ưu tiên ảnh căn chỉnh, sau đó dùng ảnh gốc. Không thay đổi nguồn camera, phép xoay hoặc thuật toán chấm.
+
+## Kiểm tra V1.8
+- Kiểm tra cú pháp `app.js` và `scanner.worker.js`.
+- Kiểm tra các nút trước/sau cập nhật đúng bản ghi và khóa nút tại đầu/cuối danh sách.
+- Kiểm tra ảnh được lấy theo `record.id` trong cùng phiên, không dùng lẫn ảnh của phiếu khác.
+- Kiểm tra giao diện phiếu vừa chấm chỉ còn SBD, mã đề, điểm và nút sửa; điểm nổi bật màu đỏ.
+- Kiểm tra bỏ phần hướng dẫn dài ở màn Chấm bài, giữ nguyên các điều khiển camera và khung canh.
+- Chưa kiểm thử trực tiếp trên điện thoại vật lý.
+
+---
+
+## Thay đổi V1.7
+- Bổ sung thẻ thông tin **Phiên làm việc / Môn thi** ở màn Chấm bài, đặt ngay phía trên lựa chọn **Chấm theo: Phòng thi / Lớp**.
+- Tên phiên và môn thi được lấy trực tiếp từ phiên đang hoạt động; khi đổi phiên hoặc tạo phiên mới, thông tin trên màn Chấm bài tự cập nhật.
+- Tên phiên dài được cắt gọn để không tràn chiều ngang; khi cần có thể xem tên đầy đủ qua thuộc tính tiêu đề.
+- Khi camera mở toàn màn hình trên điện thoại, thẻ phiên/môn vẫn hiển thị cùng các điều khiển phân nhóm; vùng xem camera được đẩy xuống tương ứng để các phần không chồng lấn.
+- Giữ nguyên thuật toán nhận dạng, chấm điểm, camera nguồn, Phần III, trạng thái cảnh báo và lưu trữ của V1.6.
+
+## Kiểm tra V1.7
+- Kiểm tra cú pháp `app.js` và `scanner.worker.js`.
+- Kiểm tra đủ ID giao diện, không có ID trùng và hai trường thông tin phiên/môn có thể cập nhật qua `renderSessionSelect()`.
+- Kiểm tra thứ tự DOM: camera header → thông tin phiên/môn → chọn Phòng/Lớp → vùng camera.
+- Kiểm tra CSS desktop, mobile và chế độ camera toàn màn hình không chồng lấn các lớp thông tin.
+- Chưa kiểm thử trực tiếp trên thiết bị điện thoại vật lý.
+
+---
 
 ## Thay đổi V1.6
 - Thiết kế lại bảng kết quả chỉ còn đúng **4 cột: SBD, Điểm, Trạng thái, Ảnh** trên cả máy tính và điện thoại.
