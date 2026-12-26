@@ -1,19 +1,26 @@
-# TVL-OMR – Phiên bản V1.10
+# TVL-OMR – Phiên bản V1.11
 
-## Thay đổi V1.10
-- Bỏ phần điểm tối đa dạng "/10,00" khỏi tổng điểm được ghi trực tiếp trên ảnh phiếu đã chấm; dòng tổng điểm chỉ còn giá trị điểm thực tế, vẫn màu đỏ và cỡ chữ lớn.
-- Bỏ phần "/điểm tối đa" khỏi thẻ điểm của mục Phiếu vừa chấm để cách hiển thị thống nhất.
-- Điểm tối đa vẫn được giữ nguyên trong dữ liệu chấm và file Excel; không thay đổi cách tính điểm, điểm từng phần I/II/III hoặc cấu trúc phiên làm việc.
-- Giữ nguyên vị trí tổng điểm ở phía trên và điểm từng phần ở dòng bên dưới trong ô "Điểm" của phiếu.
+## V1.11 – Hỗ trợ hai mẫu phiếu
+- Đổi tên mẫu phiếu đang sử dụng thành **Phiếu BGD-TVL**; giữ nguyên hồ sơ hình học hiện có, bao gồm 8 mốc vuông lớn, các neo vuông nội bộ và toàn bộ tọa độ trả lời.
+- Bổ sung mẫu **Phiếu BGD-HTK** từ PDF `phieu-TN_2025_Official-40-8-6-den-trang.pdf`. Hồ sơ hình học riêng có 10 mốc vuông lớn theo 5 hàng; vùng SBD 8 cột, mã đề 4 cột; 40 câu Phần I, 8 câu Phần II x 4 ý, 6 câu Phần III.
+- Mỗi phiên làm việc lưu `formType`. Khi tạo phiên mới, người chấm chọn Phiếu BGD-TVL hoặc Phiếu BGD-HTK. Các phiên lưu từ trước được tự gán BGD-TVL để tương thích.
+- Khi chấm lại ảnh gốc, ứng dụng lấy đúng loại phiếu, cấu hình môn và đáp án từ phiên của bản ghi đó; việc chấm lại không chuyển phiếu sang phiên đang mở khác.
+- Ảnh gốc và ảnh overlay được lưu cùng metadata `formType` trong kho ảnh cục bộ. Khi xuất ảnh, tệp được chia thư mục `anh_goc/BGD-TVL`, `anh_goc/BGD-HTK`, `anh_da_cham/BGD-TVL`, `anh_da_cham/BGD-HTK`.
+- File Excel thống nhất cho cả hai mẫu và có thêm cột **Loại phiếu** trong bảng điểm và chi tiết đáp án.
+- Không thay đổi bộ chấm điểm: cả hai bộ nhận dạng đều trả về cùng cấu trúc SBD, mã đề, Phần I, Phần II, Phần III và metadata; dữ liệu được chuyển vào cùng hàm tính điểm hiện có.
+- Phiếu BGD-HTK không có các ô vuông neo nhỏ bên trong như mẫu BGD-TVL. Mẫu HTK dùng 10 mốc vuông lớn để hiệu chỉnh phối cảnh nhiều điểm, sau đó dò tâm từng hàng/cột và viền ô trả lời.
+- Ảnh BGD-HTK không có ô in sẵn tên “Điểm”; bảng tổng điểm và điểm từng phần được chèn vào dải tiêu đề thêm phía trên ảnh đã căn chỉnh, không che vùng trả lời. Ảnh gốc vẫn giữ nguyên.
 
-## Kiểm tra V1.10
-- Kiểm tra cú pháp JavaScript của `app.js` và `scanner.worker.js`.
-- Kiểm tra hàm vẽ overlay chỉ ghi tổng điểm, không nối chuỗi điểm tối đa.
-- Kiểm tra thẻ Phiếu vừa chấm không còn hậu tố "/điểm tối đa".
-- Kiểm tra `maxScore` vẫn được giữ trong bản ghi và dữ liệu xuất Excel.
-- Chưa kiểm thử trực tiếp trên điện thoại vật lý.
+## Kiểm thử V1.11
+- Kiểm tra cú pháp `app.js` và `scanner.worker.js` bằng Node.js.
+- Trên PDF HTK đã render 2048 x 2924: phát hiện đúng 10/10 mốc vuông lớn; kiểm tra 602 tâm ô SBD/mã đề/Phần I/II/III và dấu đặc biệt, tất cả tâm kiểm tra nằm trong 7 px so với tâm vòng in trên phiếu.
+- Chạy worker với phiếu HTK tổng hợp có tô đáp án: nhận diện 10/10 mốc, SBD `00000001`, mã đề `0001`, Phần I câu 1 `A`, Phần II câu 1 `Đ-S-Đ-S`, Phần III câu 1 `-7,5`; ảnh overlay và ảnh đã nắn đều được tạo.
+- Chạy worker với phiếu TVL tổng hợp: nhận diện 8/8 mốc, SBD `00000001`, mã đề `0001`, Phần I câu 1 `A`, Phần II câu 1 `Đ-S-Đ-S`, Phần III câu 1 `7,5`.
+- Đối chiếu cấu trúc dữ liệu đầu ra giữa hai hồ sơ: giữ cùng schema và cùng đường đi vào bộ chấm điểm hiện có.
+- Chưa kiểm thử trên ảnh chụp thực tế từ nhiều điện thoại, góc nghiêng, ánh sáng và loại bút khác nhau; cần đối soát phiếu thật trước khi chốt điểm chính thức.
 
 ---
+
 
 # TVL-OMR – Phiên bản V1.9
 
@@ -292,3 +299,16 @@ Các dấu đặc biệt và chữ số dùng cùng quy trình so sánh trong m�
 
 ### Kiểm tra V1.2
 Đã kiểm tra cú pháp JavaScript của ứng dụng và worker, cấu trúc HTML/CSS, các ID điều khiển được JavaScript tham chiếu và cấu trúc ZIP. CSS điện thoại được bổ sung theo các breakpoint 700 px và 360 px; camera live được loại trừ khỏi các quy tắc bố cục thông thường để giữ nguyên màn chụp toàn màn hình. Chưa kiểm thử trên thiết bị Android/iPhone thực tế; cần kiểm tra lại trên điện thoại đang sử dụng, đặc biệt các màn hình rộng 360–430 px.
+
+
+## V1.11 - Hỗ trợ hai mẫu phiếu
+
+- **Phiếu BGD-TVL**: giữ nguyên bộ tọa độ, mốc ngoài, neo vuông nội bộ và thuật toán nhận dạng hiện có.
+- **Phiếu BGD-HTK**: bổ sung hồ sơ hình học riêng đo từ PDF một trang `phieu-TN_2025_Official-40-8-6-den-trang.pdf`: 10 mốc vuông lớn theo 5 hàng; vùng SBD 8 cột, mã đề 4 cột; tọa độ Phần I (40 câu), Phần II (8 câu x 4 ý), Phần III (6 câu với 4 cột lựa chọn). Mẫu HTK không có neo vuông nhỏ bên trong, nên hiệu chỉnh dựa trên 10 mốc lớn và tinh chỉnh từng ô bằng dò viền vòng.
+- Khi tạo phiên làm việc mới, chọn **Phiếu BGD-TVL** hoặc **Phiếu BGD-HTK**. Phiên lưu loại phiếu; khi chấm lại ảnh gốc, app dùng lại mẫu của phiên/phiếu đó.
+- Excel có thêm cột **Loại phiếu**. Khi xuất ảnh, ảnh gốc và ảnh đã chấm được chia thư mục con `BGD-TVL` / `BGD-HTK`.
+- Thuật toán phân loại ô, ghép đáp án, tính điểm và so đáp án dùng chung, không thay đổi.
+- Với BGD-HTK, do mẫu giấy không có ô in sẵn tên “Điểm”, bảng điểm được đặt trong một dải tiêu đề bổ sung phía trên ảnh đã chấm để không che nội dung phiếu. Ảnh gốc vẫn giữ nguyên.
+
+### Chọn đúng mẫu phiếu
+Tạo phiên làm việc mới và chọn loại phiếu trước khi nhập đáp án/chấm bài. Các phiên cũ tự mặc định là **BGD-TVL** để giữ tương thích. Không dùng lẫn ảnh BGD-HTK trong phiên BGD-TVL hoặc ngược lại.

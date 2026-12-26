@@ -14,6 +14,7 @@ const PRESETS = {
   'Ngoại ngữ': { p1: 40, p2: 0, p3: 0, p1Point: 0.25, p2Point: 1, p3Point: 0.25, minutes: 50 }
 };
 const STORE_KEY = 'omr_teacher_app_v1';
+const FORM_TYPES = { 'BGD-TVL': 'Phiếu BGD-TVL', 'BGD-HTK': 'Phiếu BGD-HTK' };
 const DB_NAME = 'omr_teacher_images_v1';
 const DB_STORE = 'images';
 const $ = (id) => document.getElementById(id);
@@ -31,6 +32,7 @@ let config = defaultConfig();
 let answerKeys = { '0001': emptyKey() };
 let rosterSbd = [];
 let scanContext = { room: '', className: '', mode: 'room' };
+let activeFormType = 'BGD-TVL';
 let scanGroupMode = 'room';
 let activeCode = '0001';
 let keyTab = 'p1';
@@ -79,6 +81,7 @@ function getRecordAnswerKeys(record) {
 
 function normalizeSessionObject(session) {
   const subject = session.subject || session.config?.subject || 'Toán';
+  const formType = Object.prototype.hasOwnProperty.call(FORM_TYPES, session.formType) ? session.formType : 'BGD-TVL';
   const base = PRESETS[subject] ? clone(PRESETS[subject]) : {
     subject: 'Môn khác', p1: 40, p2: 0, p3: 0,
     p1Point: 0.25, p2Point: 1, p3Point: 0.25, minutes: 50, custom: true
@@ -91,7 +94,7 @@ function normalizeSessionObject(session) {
   delete cfg.reviewThreshold; // V1.4 no longer uses low-score review status.
   return {
     id: session.id || makeSessionId(), name: session.name || `Phiên ${subject}`,
-    subject, config: cfg,
+    subject, formType, config: cfg,
     answerKeys: session.answerKeys && Object.keys(session.answerKeys).length ? session.answerKeys : { '0001': emptyKey() },
     rosterSbd: Array.isArray(session.rosterSbd) ? session.rosterSbd : [],
     activeCode: session.activeCode || '0001', createdAt: session.createdAt || new Date().toISOString()
@@ -102,6 +105,7 @@ function persistActiveSession() {
   const session = getActiveSession();
   if (!session) return;
   session.subject = config.subject;
+  session.formType = activeFormType;
   session.config = clone(config);
   session.answerKeys = clone(answerKeys);
   session.rosterSbd = [...rosterSbd];
@@ -110,6 +114,7 @@ function persistActiveSession() {
 
 function applySession(session) {
   if (!session) return;
+  activeFormType = Object.prototype.hasOwnProperty.call(FORM_TYPES, session.formType) ? session.formType : 'BGD-TVL';
   config = clone(session.config || defaultConfig());
   answerKeys = clone(session.answerKeys || { '0001': emptyKey() });
   rosterSbd = Array.isArray(session.rosterSbd) ? [...session.rosterSbd] : [];
@@ -135,7 +140,7 @@ function loadState() {
       records = records.map(r => {
         const sessionId = r.sessionId || activeSessionId;
         const session = sessions.find(s => s.id === sessionId);
-        return { ...r, sessionId, subject: r.subject || session?.subject || config.subject };
+        return { ...r, sessionId, subject: r.subject || session?.subject || config.subject, formType: r.formType || session?.formType || 'BGD-TVL' };
       });
     } else {
       if (saved.config) {
@@ -152,7 +157,7 @@ function loadState() {
       activeCode = answerKeys[saved.activeCode] ? saved.activeCode : Object.keys(answerKeys)[0];
       activeSessionId = makeSessionId();
       sessions = [normalizeSessionObject({ id: activeSessionId, name: 'Phiên làm việc cũ', subject: config.subject, config, answerKeys, rosterSbd, activeCode })];
-      records = records.map(r => ({ ...r, sessionId: activeSessionId, subject: r.subject || config.subject }));
+      records = records.map(r => ({ ...r, sessionId: activeSessionId, subject: r.subject || config.subject, formType: r.formType || 'BGD-TVL' }));
     }
     if (saved.scanContext && typeof saved.scanContext === 'object') scanContext = {
       room: String(saved.scanContext.room || ''), className: String(saved.scanContext.className || ''), mode: saved.scanContext.mode === 'class' ? 'class' : (saved.scanContext.mode === 'room' ? 'room' : (saved.scanContext.className ? 'class' : 'room'))
@@ -183,17 +188,20 @@ function saveState() {
 function renderSessionSelect() {
   const select = $('sessionSelect');
   if (!select) return;
-  select.innerHTML = sessions.map(s => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)} · ${escapeHtml(s.subject)}</option>`).join('');
+  select.innerHTML = sessions.map(s => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)} · ${escapeHtml(s.subject)} · ${escapeHtml(FORM_TYPES[s.formType || 'BGD-TVL'])}</option>`).join('');
   select.value = activeSessionId;
   const activeSession = getActiveSession();
-  $('activeSessionSummary').innerHTML = `<b>${escapeHtml(activeSession?.name || 'Phiên làm việc')}</b><span>${escapeHtml(config.subject)} · ${records.filter(r => r.sessionId === activeSessionId).length} phiếu đã chấm</span>`;
+  $('activeSessionSummary').innerHTML = `<b>${escapeHtml(activeSession?.name || 'Phiên làm việc')}</b><span>${escapeHtml(config.subject)} · ${escapeHtml(FORM_TYPES[activeFormType] || FORM_TYPES['BGD-TVL'])} · ${records.filter(r => r.sessionId === activeSessionId).length} phiếu đã chấm</span>`;
+  document.body.dataset.formType = activeFormType;
   // Keep the active session and subject visible on the scan screen.
   const scanSessionName = $('scanSessionName');
   const scanSubjectName = $('scanSubjectName');
+  const scanTemplateName = $('scanTemplateName');
   const sessionNameText = activeSession?.name || 'Chưa chọn phiên';
   const subjectText = config.subject || activeSession?.subject || 'Chưa chọn môn';
   if (scanSessionName) { scanSessionName.textContent = sessionNameText; scanSessionName.title = sessionNameText; }
   if (scanSubjectName) { scanSubjectName.textContent = subjectText; scanSubjectName.title = subjectText; }
+  if (scanTemplateName) { scanTemplateName.textContent = FORM_TYPES[activeFormType] || FORM_TYPES['BGD-TVL']; scanTemplateName.title = scanTemplateName.textContent; }
 }
 
 function switchSession(sessionId) {
@@ -214,6 +222,7 @@ function switchSession(sessionId) {
 function createNewSession() {
   persistActiveSession();
   const subject = $('newSessionSubjectSelect').value;
+  const formType = $('newSessionFormSelect')?.value === 'BGD-HTK' ? 'BGD-HTK' : 'BGD-TVL';
   const name = $('newSessionName').value.trim() || `${subject} · ${new Date().toLocaleDateString('vi-VN')}`;
   let nextConfig;
   if (subject === 'Môn khác') {
@@ -228,7 +237,7 @@ function createNewSession() {
     nextConfig = { subject, custom: false, ...clone(PRESETS[subject]) };
   }
   const id = makeSessionId();
-  const session = normalizeSessionObject({ id, name, subject, config: nextConfig, answerKeys: { '0001': emptyKey() }, activeCode: '0001' });
+  const session = normalizeSessionObject({ id, name, subject, formType, config: nextConfig, answerKeys: { '0001': emptyKey() }, activeCode: '0001' });
   sessions.push(session);
   activeSessionId = id;
   applySession(session);
@@ -301,11 +310,11 @@ function openDB() {
   return dbPromise;
 }
 
-async function putImage(id, original, overlay, warped, filename) {
+async function putImage(id, original, overlay, warped, filename, formType = 'BGD-TVL') {
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(DB_STORE, 'readwrite');
-    tx.objectStore(DB_STORE).put({ id, original, overlay, warped, filename, savedAt: Date.now() });
+    tx.objectStore(DB_STORE).put({ id, original, overlay, warped, filename, formType, savedAt: Date.now() });
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
@@ -332,44 +341,22 @@ function overlayScoreText(value, notApplicable = false) {
 
 async function addScoreSummaryOverlay(sourceBlob, record) {
   if (!sourceBlob || !record || record.scanValid === false) return sourceBlob;
+  const formType = record.formType || getRecordSession(record)?.formType || 'BGD-TVL';
   let bitmap;
   try { bitmap = await createImageBitmap(sourceBlob); }
   catch (error) { console.warn('Không thể tạo ảnh để ghi điểm lên overlay:', error); return sourceBlob; }
 
   try {
     const width = bitmap.width, height = bitmap.height;
-    const ratio = width / Math.max(1, height);
-    // The score-box coordinates belong to the supplied portrait answer-sheet
-    // template. Do not paint over unrelated uploaded images or source photos.
-    if (ratio < 0.64 || ratio > 0.73) return sourceBlob;
-
-    const canvas = document.createElement('canvas');
-    canvas.width = width; canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return sourceBlob;
-    ctx.drawImage(bitmap, 0, 0, width, height);
-
-    const sx = width / 1100, sy = height / 1598;
-    const x = 63 * sx, y = 198 * sy, boxW = 214 * sx, boxH = 80 * sy;
-    const cx = x + boxW / 2;
     const cfg = getRecordConfig(record);
     const total = overlayScoreText(record.score);
     const p1 = overlayScoreText(record.p1Score, Number(cfg.p1) === 0);
     const p2 = overlayScoreText(record.p2Score, Number(cfg.p2) === 0);
     const p3 = overlayScoreText(record.p3Score, Number(cfg.p3) === 0);
     const red = '#c62828';
-
-    // Clear only the blank score-writing area on the printed form, preserving
-    // its surrounding borders and the printed "Điểm" heading above it.
-    ctx.save();
-    ctx.fillStyle = 'rgba(255,255,255,0.97)';
-    ctx.fillRect(x, y, boxW, boxH);
-    ctx.strokeStyle = 'rgba(198,40,40,0.55)';
-    ctx.lineWidth = Math.max(1, 1.15 * Math.min(sx, sy));
-    ctx.strokeRect(x + 1 * sx, y + 1 * sy, boxW - 2 * sx, boxH - 2 * sy);
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = red;
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return sourceBlob;
 
     const fitText = (text, centerX, centerY, maxWidth, baseSize, weight = 800) => {
       let size = baseSize;
@@ -381,11 +368,55 @@ async function addScoreSummaryOverlay(sourceBlob, record) {
       ctx.fillText(text, centerX, centerY, maxWidth);
     };
 
-    fitText('TỔNG ĐIỂM', cx, y + 11 * sy, boxW - 12 * sx, 10.5 * sy, 900);
-    fitText(total, cx, y + 38 * sy, boxW - 12 * sx, 27 * sy, 900);
-    fitText(`I: ${p1}   II: ${p2}   III: ${p3}`, cx, y + 68 * sy, boxW - 12 * sx, 10.5 * sy, 800);
-    ctx.restore();
-
+    if (formType === 'BGD-HTK') {
+      // BGD-HTK has no printed score box. Put an added strip above the sheet,
+      // never over the printed signature fields or answer bubbles. If an
+      // overlay already has the strip, crop it before drawing the updated one.
+      const baseHeight = 1571;
+      const bannerHeight = 124;
+      const alreadyHasBanner = Math.abs(height - (baseHeight + bannerHeight)) <= 2;
+      if (!alreadyHasBanner && Math.abs(height - baseHeight) > 36) return sourceBlob;
+      canvas.width = width;
+      canvas.height = baseHeight + bannerHeight;
+      const scale = width / 1100;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(bitmap, 0, alreadyHasBanner ? bannerHeight : 0, width, baseHeight, 0, bannerHeight, width, baseHeight);
+      ctx.save();
+      ctx.fillStyle = '#fffafa';
+      ctx.fillRect(0, 0, width, bannerHeight);
+      ctx.strokeStyle = 'rgba(198,40,40,.65)';
+      ctx.lineWidth = Math.max(1, 1.5 * scale);
+      ctx.strokeRect(8 * scale, 8 * scale, width - 16 * scale, bannerHeight - 16 * scale);
+      ctx.fillStyle = red;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      fitText('TỔNG ĐIỂM', width / 2, 28 * scale, width - 44 * scale, 16 * scale, 900);
+      fitText(total, width / 2, 63 * scale, width - 44 * scale, 34 * scale, 900);
+      fitText(`PHẦN I: ${p1}     PHẦN II: ${p2}     PHẦN III: ${p3}`, width / 2, 101 * scale, width - 34 * scale, 15 * scale, 850);
+      ctx.restore();
+    } else {
+      // Original BGD-TVL score box in the upper-left of the answer sheet.
+      if (width / Math.max(1, height) < 0.64 || width / Math.max(1, height) > 0.73) return sourceBlob;
+      canvas.width = width; canvas.height = height;
+      ctx.drawImage(bitmap, 0, 0, width, height);
+      const sx = width / 1100, sy = height / 1598;
+      const x = 63 * sx, y = 198 * sy, boxW = 214 * sx, boxH = 80 * sy;
+      const cx = x + boxW / 2;
+      ctx.save();
+      ctx.fillStyle = 'rgba(255,255,255,0.97)';
+      ctx.fillRect(x, y, boxW, boxH);
+      ctx.strokeStyle = 'rgba(198,40,40,0.55)';
+      ctx.lineWidth = Math.max(1, 1.15 * Math.min(sx, sy));
+      ctx.strokeRect(x + 1 * sx, y + 1 * sy, boxW - 2 * sx, boxH - 2 * sy);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = red;
+      fitText('TỔNG ĐIỂM', cx, y + 11 * sy, boxW - 12 * sx, 10.5 * sy, 900);
+      fitText(total, cx, y + 38 * sy, boxW - 12 * sx, 27 * sy, 900);
+      fitText(`I: ${p1}   II: ${p2}   III: ${p3}`, cx, y + 68 * sy, boxW - 12 * sx, 10.5 * sy, 800);
+      ctx.restore();
+    }
     const output = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
     return output || sourceBlob;
   } catch (error) {
@@ -1040,7 +1071,7 @@ function round2(n) { return Math.round((n + Number.EPSILON) * 100) / 100; }
 function resultFromScan(scan, id, filename, context = {}) {
   const answers = scan.answers || {};
   const record = {
-    id, filename, createdAt: new Date().toISOString(), sessionId: activeSessionId, subject: config.subject,
+    id, filename, createdAt: new Date().toISOString(), sessionId: context.sessionId || activeSessionId, subject: context.subject || config.subject, formType: context.formType || activeFormType || 'BGD-TVL',
     room: String(context.room || ''), className: String(context.className || ''),
     sbd: answers.sbd || '', examCode: answers.examCode || '', scanValid: !!scan.valid,
     p1: answers.p1 || Array(40).fill(null), p1Status: answers.p1Status || [],
@@ -1064,19 +1095,28 @@ async function processPhoto(bitmap, originalBlob, filename, options = {}) {
   scanBusy = true;
   $('qualityStatus').innerHTML = '<span class="status-dot"></span><span>Đang căn chỉnh và đọc ô…</span>';
   try {
-    const scan = await askWorker('scan', bitmap, { ...(Number.isInteger(options.orientation) ? { orientation: options.orientation } : {}), activeCounts: { p1: config.p1, p2: config.p2, p3: config.p3 }, answerKeys: clone(answerKeys) });
     const id = options.id || recordId();
     const previousRecord = records.find(r => r.id === id);
+    const formType = options.formType || previousRecord?.formType || getActiveSession()?.formType || activeFormType || 'BGD-TVL';
+    const sessionForScan = previousRecord ? getRecordSession(previousRecord) : getActiveSession();
+    const scanConfig = sessionForScan?.config || config;
+    const scanKeys = sessionForScan?.answerKeys || answerKeys;
+    const scan = await askWorker('scan', bitmap, { ...(Number.isInteger(options.orientation) ? { orientation: options.orientation } : {}), activeCounts: { p1: scanConfig.p1, p2: scanConfig.p2, p3: scanConfig.p3 }, answerKeys: clone(scanKeys), formType });
     const context = options.preserveContext && previousRecord
-      ? { room: previousRecord.room, className: previousRecord.className }
-      : { room: $('scanRoom')?.value.trim() || '', className: $('scanClass')?.value.trim() || '' };
-    const record = resultFromScan(scan, id, filename || 'phieu-tlt n.jpg', context);
+      ? { room: previousRecord.room, className: previousRecord.className, formType,
+          sessionId: previousRecord.sessionId || sessionForScan?.id || activeSessionId,
+          subject: previousRecord.subject || sessionForScan?.subject || scanConfig.subject }
+      : { room: $('scanRoom')?.value.trim() || '', className: $('scanClass')?.value.trim() || '', formType,
+          sessionId: activeSessionId, subject: sessionForScan?.subject || scanConfig.subject || config.subject };
+    const record = resultFromScan(scan, id, filename || 'phieu.jpg', context);
     record.originalHash = await fingerprintBlob(originalBlob);
     record.sheetSignature = buildSheetSignature(record);
-    applyIdentityReviewStatus(record, record.warnings, getActiveSession()?.rosterSbd || rosterSbd, !/^\d{4}$/.test(String(record.examCode || '')) || !Object.prototype.hasOwnProperty.call(getActiveSession()?.answerKeys || answerKeys, normalizeCode(record.examCode)));
+    const scanRoster = sessionForScan?.rosterSbd || rosterSbd;
+    const scanKeySet = sessionForScan?.answerKeys || scanKeys;
+    applyIdentityReviewStatus(record, record.warnings, scanRoster, !/^\d{4}$/.test(String(record.examCode || '')) || !Object.prototype.hasOwnProperty.call(scanKeySet, normalizeCode(record.examCode)));
     const baseOverlayBlob = scan.overlayBlob || scan.warpedBlob || originalBlob;
     const overlayBlob = await addScoreSummaryOverlay(baseOverlayBlob, record);
-    await putImage(id, originalBlob, overlayBlob, scan.warpedBlob || null, filename || 'phieu.jpg');
+    await putImage(id, originalBlob, overlayBlob, scan.warpedBlob || null, filename || 'phieu.jpg', formType);
     const previousIndex = records.findIndex(r => r.id === id);
     if (previousIndex >= 0) records[previousIndex] = record;
     else records.push(record);
@@ -1117,7 +1157,7 @@ async function navigateLastScan(direction) {
     const image = await getImage(next.id);
     const baseBlob = image?.overlay || image?.warped || image?.original || null;
     const blob = await addScoreSummaryOverlay(baseBlob, next);
-    if (image && blob && blob !== baseBlob) await putImage(next.id, image.original, blob, image.warped, image.filename);
+    if (image && blob && blob !== baseBlob) await putImage(next.id, image.original, blob, image.warped, image.filename, next.formType || image.formType || 'BGD-TVL');
     await renderLastScan(next, blob);
   } catch (error) {
     console.error(error);
@@ -1266,7 +1306,7 @@ async function pollCameraQuality() {
   qualityBusy = true;
   try {
     const bitmap = await createImageBitmap($('cameraVideo'));
-    const result = await askWorker('quality', bitmap);
+    const result = await askWorker('quality', bitmap, { formType: activeFormType });
     updateQualityUI(result);
     if (result.ok) {
       badQualityFrames = 0;
@@ -1499,7 +1539,7 @@ async function viewScannedImage(recordId) {
     const baseBlob = item?.overlay || item?.warped || item?.original;
     if (!baseBlob) { toast('Phiếu này không còn ảnh lưu trong bộ nhớ.'); return; }
     const blob = await addScoreSummaryOverlay(baseBlob, record);
-    if (item && blob !== baseBlob) await putImage(recordId, item.original, blob, item.warped, item.filename);
+    if (item && blob !== baseBlob) await putImage(recordId, item.original, blob, item.warped, item.filename, record.formType || item.formType || 'BGD-TVL');
     const view = $('resultImageModal');
     const img = $('resultImagePreview');
     const title = $('resultImageTitle');
@@ -1507,7 +1547,7 @@ async function viewScannedImage(recordId) {
     if (resultImageObjectUrl) URL.revokeObjectURL(resultImageObjectUrl);
     resultImageObjectUrl = URL.createObjectURL(blob);
     img.src = resultImageObjectUrl;
-    title.textContent = `Ảnh đã chấm · SBD ${record.sbd || 'chưa rõ'} · Mã đề ${record.examCode || 'chưa rõ'}`;
+    title.textContent = `Ảnh đã chấm · ${FORM_TYPES[record.formType || 'BGD-TVL']} · SBD ${record.sbd || 'chưa rõ'} · Mã đề ${record.examCode || 'chưa rõ'}`;
     note.textContent = item?.overlay ? `Điểm: ${record.score == null ? 'chưa tính' : `${record.score.toFixed(2)}/${Number(record.maxScore ?? 10).toFixed(2)}`} · Ảnh có lớp đánh dấu nhận dạng.`
       : item?.warped ? 'Không có ảnh overlay; đang hiển thị ảnh đã căn chỉnh.' : 'Không có ảnh overlay; đang hiển thị ảnh gốc.';
     view.classList.add('show');
@@ -1603,7 +1643,7 @@ async function saveEditedRecord() {
     const baseBlob = item?.overlay || item?.warped || item?.original || null;
     if (item && baseBlob) {
       const updatedOverlay = await addScoreSummaryOverlay(baseBlob, record);
-      await putImage(record.id, item.original, updatedOverlay, item.warped, item.filename);
+      await putImage(record.id, item.original, updatedOverlay, item.warped, item.filename, record.formType || item.formType || 'BGD-TVL');
       await renderLastScan(record, updatedOverlay);
     }
   } catch (error) {
@@ -1613,9 +1653,9 @@ async function saveEditedRecord() {
 }
 
 function workbookRows(sourceRecords = getScopedRecords()) {
-  const summary = [['STT', 'Phien lam viec', 'Mon thi', 'Phong', 'Lop', 'So bao danh', 'Ma de', 'Phan I dung', 'Diem Phan I', 'Diem Phan II', 'Huong_Phan_II', 'Phan III dung', 'Diem Phan III', 'Tong diem', 'Diem toi da', 'Trang thai', 'Ghi chu']];
+  const summary = [['STT', 'Phien lam viec', 'Mon thi', 'Loai phieu', 'Phong', 'Lop', 'So bao danh', 'Ma de', 'Phan I dung', 'Diem Phan I', 'Diem Phan II', 'Huong_Phan_II', 'Phan III dung', 'Diem Phan III', 'Tong diem', 'Diem toi da', 'Trang thai', 'Ghi chu']];
   sourceRecords.forEach((r, i) => summary.push([
-    i + 1, sessionName(r.sessionId), r.subject || getRecordSession(r)?.subject || '', r.room || '', r.className || '', r.sbd || '', r.examCode || '',
+    i + 1, sessionName(r.sessionId), r.subject || getRecordSession(r)?.subject || '', FORM_TYPES[r.formType || getRecordSession(r)?.formType || 'BGD-TVL'], r.room || '', r.className || '', r.sbd || '', r.examCode || '',
     `${r.p1Correct ?? 0}/${r.p1Available ?? 0}`, r.p1Score ?? '', r.p2Score ?? '', r.p2Direction || '',
     `${r.p3Correct ?? 0}/${r.p3Available ?? 0}`, r.p3Score ?? '', r.score ?? '', r.maxScore ?? '',
     r.needsReview ? reviewStatusLabel(r) : (r.score == null ? 'Chua tinh' : 'Da cham'), (r.warnings || []).join(' | ')
@@ -1623,14 +1663,14 @@ function workbookRows(sourceRecords = getScopedRecords()) {
   const maxP1 = Math.max(0, ...sourceRecords.map(r => getRecordConfig(r).p1));
   const maxP2 = Math.max(0, ...sourceRecords.map(r => getRecordConfig(r).p2));
   const maxP3 = Math.max(0, ...sourceRecords.map(r => getRecordConfig(r).p3));
-  const detailHeader = ['STT', 'Phien', 'Mon', 'Phong', 'Lop', 'SBD', 'MaDe',
+  const detailHeader = ['STT', 'Phien', 'Mon', 'LoaiPhieu', 'Phong', 'Lop', 'SBD', 'MaDe',
     ...Array.from({ length: maxP1 }, (_, i) => `P1_${i + 1}`),
     ...Array.from({ length: maxP2 }, (_, i) => ['a','b','c','d'].map(x => `P2_${i + 1}${x}`)).flat(),
     ...Array.from({ length: maxP3 }, (_, i) => [`P3_${i + 1}_Cot1`, `P3_${i + 1}_Cot2`, `P3_${i + 1}_Cot3`, `P3_${i + 1}_Cot4`, `P3_${i + 1}_DauAm`, `P3_${i + 1}_ViTriPhay`, `P3_${i + 1}_DaDoc`, `P3_${i + 1}_DuDoan`, `P3_${i + 1}_DapAn`, `P3_${i + 1}_KetQua`]).flat(), 'Ghi chu'];
   const detail = [detailHeader];
   sourceRecords.forEach((r, i) => {
     const cfg = getRecordConfig(r);
-    const row = [i + 1, sessionName(r.sessionId), r.subject || cfg.subject, r.room || '', r.className || '', r.sbd || '', r.examCode || ''];
+    const row = [i + 1, sessionName(r.sessionId), r.subject || cfg.subject, FORM_TYPES[r.formType || getRecordSession(r)?.formType || 'BGD-TVL'], r.room || '', r.className || '', r.sbd || '', r.examCode || ''];
     for (let q = 0; q < maxP1; q++) row.push(q < cfg.p1 ? (r.p1?.[q] || '') : '');
     for (let q = 0; q < maxP2; q++) for (let j = 0; j < 4; j++) row.push(q < cfg.p2 && r.p2?.[q]?.[j] != null ? (r.p2[q][j] ? 'D' : 'S') : '');
     for (let q = 0; q < maxP3; q++) {
@@ -1654,7 +1694,7 @@ function exportExcel() {
   const wb = XLSX.utils.book_new();
   const rows = workbookRows(exportRecords);
   const ws1 = XLSX.utils.aoa_to_sheet(rows.summary);
-  ws1['!cols'] = [6, 28, 22, 12, 12, 16, 10, 14, 13, 13, 24, 14, 13, 12, 13, 16, 58].map(wch => ({ wch }));
+  ws1['!cols'] = [6, 28, 22, 18, 12, 12, 16, 10, 14, 13, 13, 24, 14, 13, 12, 13, 16, 58].map(wch => ({ wch }));
   XLSX.utils.book_append_sheet(wb, ws1, 'Bang diem');
   const ws2 = XLSX.utils.aoa_to_sheet(rows.detail);
   ws2['!cols'] = rows.detail[0].map(() => ({ wch: 12 }));
@@ -1674,19 +1714,22 @@ async function exportImages(mode = 'both') {
     for (const record of exportRecords) {
       const item = await getImage(record.id);
       if (!item) continue;
-      const base = `${String(count + 1).padStart(4, '0')}_SES-${normalizeText(sessionName(record.sessionId))}_M-${normalizeText(record.subject || '')}_P-${normalizeText(record.room || 'chua-gan')}_L-${normalizeText(record.className || 'chua-gan')}_SBD-${record.sbd || 'khong-ro'}_MD-${record.examCode || '????'}`;
-      if ((mode === 'both' || mode === 'original') && item.original) folderOriginal.file(`${base}.${extensionFor(item.original.type)}`, item.original);
+      const formType = record.formType || getRecordSession(record)?.formType || 'BGD-TVL';
+      const formOriginal = folderOriginal.folder(formType);
+      const formOverlay = folderOverlay.folder(formType);
+      const base = `${String(count + 1).padStart(4, '0')}_${formType}_SES-${normalizeText(sessionName(record.sessionId))}_M-${normalizeText(record.subject || '')}_P-${normalizeText(record.room || 'chua-gan')}_L-${normalizeText(record.className || 'chua-gan')}_SBD-${record.sbd || 'khong-ro'}_MD-${record.examCode || '????'}`;
+      if ((mode === 'both' || mode === 'original') && item.original) formOriginal.file(`${base}.${extensionFor(item.original.type)}`, item.original);
       if (mode === 'both' || mode === 'overlay') {
         const sourceOverlay = item.overlay || item.warped || item.original;
         if (sourceOverlay) {
           const withScore = await addScoreSummaryOverlay(sourceOverlay, record);
-          folderOverlay.file(`${base}.${extensionFor(withScore.type || 'image/png')}`, withScore);
-          if (withScore !== item.overlay && item.overlay) await putImage(record.id, item.original, withScore, item.warped, item.filename);
+          formOverlay.file(`${base}.${extensionFor(withScore.type || 'image/png')}`, withScore);
+          if (withScore !== item.overlay && item.overlay) await putImage(record.id, item.original, withScore, item.warped, item.filename, formType);
         }
       }
       count++;
     }
-    zip.file('README.txt', `Bo anh phieu TLTN\nPhien: ${[...new Set(exportRecords.map(r => sessionName(r.sessionId)))].join(', ')}\nMon: ${[...new Set(exportRecords.map(r => r.subject || ''))].join(', ')}\nSo phieu trong pham vi xuat: ${exportRecords.length}\nPhan loai xuat: ${currentScopeLabel()}\nThu muc anh_goc: anh chup goc.\nThu muc anh_da_cham: anh da can chinh va ve vong mau de doi soat.\n`);
+    zip.file('README.txt', `Bo anh phieu TLTN\nLoai phieu: ${[...new Set(exportRecords.map(r => r.formType || 'BGD-TVL'))].join(', ')}\nPhien: ${[...new Set(exportRecords.map(r => sessionName(r.sessionId)))].join(', ')}\nMon: ${[...new Set(exportRecords.map(r => r.subject || ''))].join(', ')}\nSo phieu trong pham vi xuat: ${exportRecords.length}\nPhan loai xuat: ${currentScopeLabel()}\nThu muc anh_goc: anh chup goc.\nThu muc anh_da_cham: anh da can chinh va ve vong mau de doi soat.\n`);
     const blob = await zip.generateAsync({ type: 'blob' });
     downloadBlob(blob, `Bo_anh_TLTN_${mode}_${currentScopeLabel()}_${Date.now()}.zip`);
     toast(`Đã đóng gói ${count} bộ ảnh theo phạm vi đang chọn.`);

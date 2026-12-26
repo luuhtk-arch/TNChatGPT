@@ -6,52 +6,78 @@
  */
 'use strict';
 
-const FORM = { w: 1863, h: 2705, outW: 1100, outH: 1598 };
-const SX = FORM.outW / FORM.w;
-const SY = FORM.outH / FORM.h;
-// The supplied form has eight large outer fiducials: three along the top,
-// three along the SBD/ID band, and two at the bottom. Use all of them for
-// camera alignment and a multi-point homography (not only the four corners).
-const LARGE_MARKERS = [
-  [61.5, 73], [1235, 73], [1796.5, 73],
-  [61.5, 832.5], [1227, 832.5], [1796.5, 832.5],
-  [61.5, 2637.5], [1796.5, 2637.5]
-];
-// Internal black squares are grouped by the physical block they calibrate.
-// The zone keeps a bubble close to the anchors of its own section and avoids
-// borrowing an offset from a distant block.
-const INTERNAL_ANCHORS = [
-  [1588.5, 509, 'id'], [1588.5, 781.5, 'id'],
-  [521, 956.5, 'p1'], [928.5, 956.5, 'p1'], [1337.5, 956.5, 'p1'],
-  [521, 1443, 'p1'], [928.5, 1443, 'p1'], [1337.5, 1443, 'p1'],
-  [521, 1513, 'p2'], [928.5, 1513, 'p2'], [1337.5, 1513, 'p2'],
-  [521, 1799, 'p2'], [928.5, 1799, 'p2'], [1337.5, 1799, 'p2'],
-  [405.5, 1834.5, 'p3'], [667.5, 1834.5, 'p3'], [1189.5, 1834.5, 'p3'], [1450.5, 1834.5, 'p3'],
-  [405.5, 2571.5, 'p3'], [667.5, 2571.5, 'p3'], [928.5, 2571.5, 'p3'], [1189.5, 2571.5, 'p3'], [1450.5, 2571.5, 'p3']
-];
-const OUTER_FIDUCIALS = LARGE_MARKERS.map(([x, y], index) => ({
-  index, x, y,
-  corner: index === 0 ? 0 : index === 2 ? 1 : index === 7 ? 2 : index === 6 ? 3 : null
-}));
-const ID_X = [1276, 1314, 1353, 1391, 1429, 1466, 1503, 1541];
-const CODE_X = [1635, 1673, 1711, 1749];
-const ID_Y = [264, 319, 373, 427, 482, 536, 591, 645, 699, 754];
-const P1_X = [
-  [214, 296, 378, 459], [622, 705, 787, 867],
-  [1030, 1112, 1193, 1274], [1438, 1520, 1601, 1682]
-];
-const P1_Y = [1023, 1065, 1107, 1149, 1191, 1235, 1277, 1318, 1360, 1403];
-const P2_X = [
-  [214, 296], [378, 459], [623, 705], [787, 868],
-  [1031, 1112], [1196, 1277], [1441, 1522], [1604, 1685]
-];
-const P2_Y = [1634, 1675, 1717, 1759];
-const P3_X = [
-  [201, 257, 314, 370], [463, 518, 574, 631],
-  [723, 778, 835, 891], [983, 1041, 1097, 1154],
-  [1246, 1301, 1359, 1415], [1507, 1562, 1619, 1675]
-];
-const P3_Y = [2097, 2139, 2183, 2227, 2270, 2311, 2355, 2397, 2441, 2486];
+const TEMPLATE_PROFILES = {
+  'BGD-TVL': {
+    key: 'BGD-TVL', label: 'Phiếu BGD-TVL',
+    form: { w: 1863, h: 2705, outW: 1100, outH: 1598 },
+    outerMarkers: [
+      [61.5, 73, 0], [1235, 73, null], [1796.5, 73, 1],
+      [61.5, 832.5, null], [1227, 832.5, null], [1796.5, 832.5, null],
+      [61.5, 2637.5, 3], [1796.5, 2637.5, 2]
+    ],
+    markerRows: [{ v: 0, count: 3 }, { v: (832.5-73)/(2637.5-73), count: 3 }, { v: 1, count: 2 }],
+    internalAnchors: [
+      [1588.5, 509, 'id'], [1588.5, 781.5, 'id'],
+      [521, 956.5, 'p1'], [928.5, 956.5, 'p1'], [1337.5, 956.5, 'p1'],
+      [521, 1443, 'p1'], [928.5, 1443, 'p1'], [1337.5, 1443, 'p1'],
+      [521, 1513, 'p2'], [928.5, 1513, 'p2'], [1337.5, 1513, 'p2'],
+      [521, 1799, 'p2'], [928.5, 1799, 'p2'], [1337.5, 1799, 'p2'],
+      [405.5, 1834.5, 'p3'], [667.5, 1834.5, 'p3'], [1189.5, 1834.5, 'p3'], [1450.5, 1834.5, 'p3'],
+      [405.5, 2571.5, 'p3'], [667.5, 2571.5, 'p3'], [928.5, 2571.5, 'p3'], [1189.5, 2571.5, 'p3'], [1450.5, 2571.5, 'p3']
+    ],
+    idX: [1276, 1314, 1353, 1391, 1429, 1466, 1503, 1541],
+    codeX: [1635, 1673, 1711, 1749],
+    idY: [264, 319, 373, 427, 482, 536, 591, 645, 699, 754],
+    p1X: [[214, 296, 378, 459], [622, 705, 787, 867], [1030, 1112, 1193, 1274], [1438, 1520, 1601, 1682]],
+    p1Y: [1023, 1065, 1107, 1149, 1191, 1235, 1277, 1318, 1360, 1403],
+    p2X: [[214, 296], [378, 459], [623, 705], [787, 868], [1031, 1112], [1196, 1277], [1441, 1522], [1604, 1685]],
+    p2Y: [1634, 1675, 1717, 1759],
+    p3X: [[201, 257, 314, 370], [463, 518, 574, 631], [723, 778, 835, 891], [983, 1041, 1097, 1154], [1246, 1301, 1359, 1415], [1507, 1562, 1619, 1675]],
+    p3Y: [2097, 2139, 2183, 2227, 2270, 2311, 2355, 2397, 2441, 2486],
+    p3MinusY: 2010, p3CommaY: 2050,
+    localAnchorMinimum: 12,
+    scoreOverlay: 'score-box'
+  },
+  'BGD-HTK': {
+    key: 'BGD-HTK', label: 'Phiếu BGD-HTK',
+    // Coordinates measured from the user's 1-page PDF rendered at 2048 x 2924.
+    form: { w: 2048, h: 2924, outW: 1100, outH: 1571 },
+    // Ten large black square fiducials: five horizontal pairs around the page.
+    outerMarkers: [
+      [65.5, 53.5, 0], [1992, 52.5, 1],
+      [68, 948.5, null], [1992, 948.5, null],
+      [68, 1587, null], [1993, 1587, null],
+      [65, 1995, null], [1993, 1995, null],
+      [65, 2835, 3], [1993, 2835, 2]
+    ],
+    markerRows: [
+      { v: 0, count: 2 },
+      { v: (948.5-53)/(2835-53), count: 2 },
+      { v: (1587-53)/(2835-53), count: 2 },
+      { v: (1995-53)/(2835-53), count: 2 },
+      { v: 1, count: 2 }
+    ],
+    // This artwork has no small square anchors inside the answer blocks.
+    // Its ten large fiducials drive the multi-point homography; row/column
+    // snapping remains active for every answer bubble.
+    internalAnchors: [],
+    idX: [1434, 1473, 1513, 1553, 1593, 1633, 1673, 1712],
+    codeX: [1791, 1831, 1871, 1911],
+    idY: [334, 391, 449, 507, 564, 621, 679, 736, 793, 851],
+    p1X: [[221, 303, 386, 467], [685, 766, 849, 929], [1147, 1229, 1311, 1393], [1609, 1691, 1773, 1855]],
+    p1Y: [1073, 1122, 1172, 1221, 1271, 1320, 1368, 1418, 1467, 1516],
+    p2X: [[223, 303], [386, 467], [685, 766], [849, 929], [1147, 1228], [1311, 1393], [1609, 1690], [1772, 1855]],
+    p2Y: [1765, 1814, 1864, 1914],
+    p3X: [[211, 260, 309, 358], [506, 555, 604, 654], [801, 851, 900, 949], [1097, 1147, 1196, 1245], [1393, 1442, 1491, 1540], [1688, 1737, 1786, 1835]],
+    p3Y: [2246, 2301, 2357, 2412, 2466, 2521, 2576, 2630, 2685, 2741],
+    p3MinusY: 2137, p3CommaY: 2192,
+    localAnchorMinimum: 0,
+    scoreOverlay: 'header-banner'
+  }
+};
+function getTemplateProfile(formType) {
+  return TEMPLATE_PROFILES[formType] || TEMPLATE_PROFILES['BGD-TVL'];
+}
 
 function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
 function median(a) {
@@ -163,29 +189,31 @@ function detectFiducials(imageData) {
   return { gray: g, markers, components };
 }
 
-function orientationScore(markers, w, h) {
+function orientationScore(markers, w, h, profile) {
   if (markers.length < 4) return -100;
+  const pairs = getOuterFiducialPairs(markers, profile);
+  if (pairs.length < 4) return -100;
   const xs = markers.map(m => m.x), ys = markers.map(m => m.y);
-  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
-  const sx = maxX - minX, sy = maxY - minY;
+  const sx = Math.max(...xs) - Math.min(...xs), sy = Math.max(...ys) - Math.min(...ys);
   if (sx < w * 0.20 || sy < h * 0.20) return -100;
   const ratio = sx / sy;
-  const top = markers.filter(m => m.y < minY + sy * 0.14);
-  const mid = markers.filter(m => m.y > minY + sy * 0.20 && m.y < minY + sy * 0.48);
-  const bottom = markers.filter(m => m.y > minY + sy * 0.78);
-  return 12 - Math.abs(ratio - 0.677) * 22
-    - Math.abs(top.length - 3) * 3.2
-    - Math.abs(mid.length - 3) * 2.1
-    - Math.abs(bottom.length - 2) * 3.2
-    + Math.min(markers.length, 8) * 0.5;
+  const expectedRatio = profile.form.w / profile.form.h;
+  const cornerHits = pairs.filter(p => p.corner != null).length;
+  let rowPenalty = 0;
+  for (const band of profile.markerRows || []) {
+    const actual = pairs.filter(p => Math.abs(p.v - band.v) <= 0.065).length;
+    rowPenalty += Math.abs(actual - band.count) * 1.8;
+  }
+  return pairs.length * 2.1 + cornerHits * 1.4
+    - Math.abs(ratio - expectedRatio) * 25 - rowPenalty;
 }
 
-function chooseOrientation(bitmap, maxWidth, angles = [0, 90, 180, 270]) {
+function chooseOrientation(bitmap, maxWidth, angles = [0, 90, 180, 270], profile = getTemplateProfile()) {
   let best = null;
   for (const angle of angles) {
     const item = makeRotatedData(bitmap, angle, maxWidth);
     const detected = detectFiducials(item.image);
-    const score = orientationScore(detected.markers, item.w, item.h);
+    const score = orientationScore(detected.markers, item.w, item.h, profile);
     if (!best || score > best.score) best = { ...item, ...detected, angle, score };
   }
   return best;
@@ -236,17 +264,22 @@ function homographyFromMany(src, dst) {
   return solveLinear(normal, rhs);
 }
 
-function getOuterFiducialPairs(markers) {
+function getOuterFiducialPairs(markers, profile = getTemplateProfile()) {
   if (!markers || markers.length < 4) return [];
   const xs = markers.map(m => m.x), ys = markers.map(m => m.y);
   const minX = Math.min(...xs), maxX = Math.max(...xs);
   const minY = Math.min(...ys), maxY = Math.max(...ys);
   const spanX = maxX - minX, spanY = maxY - minY;
   if (spanX < 20 || spanY < 20) return [];
-  const target = OUTER_FIDUCIALS.map(f => ({
-    ...f,
-    u: (f.x - LARGE_MARKERS[0][0]) / (LARGE_MARKERS[2][0] - LARGE_MARKERS[0][0]),
-    v: (f.y - LARGE_MARKERS[0][1]) / (LARGE_MARKERS[6][1] - LARGE_MARKERS[0][1])
+  const targetMarkers = profile.outerMarkers;
+  const targetMinX = Math.min(...targetMarkers.map(m => m[0]));
+  const targetMaxX = Math.max(...targetMarkers.map(m => m[0]));
+  const targetMinY = Math.min(...targetMarkers.map(m => m[1]));
+  const targetMaxY = Math.max(...targetMarkers.map(m => m[1]));
+  const target = targetMarkers.map(([x, y, corner], index) => ({
+    index, x, y, corner: corner == null ? null : corner,
+    u: (x - targetMinX) / Math.max(1, targetMaxX - targetMinX),
+    v: (y - targetMinY) / Math.max(1, targetMaxY - targetMinY)
   }));
   const edges = [];
   markers.forEach((m, markerIndex) => {
@@ -264,15 +297,15 @@ function getOuterFiducialPairs(markers) {
     usedMarkers.add(edge.markerIndex); usedTargets.add(edge.target.index);
     pairs.push({
       index: edge.target.index, corner: edge.target.corner,
-      templateX: edge.target.x, templateY: edge.target.y,
+      templateX: edge.target.x, templateY: edge.target.y, u: edge.target.u, v: edge.target.v,
       x: edge.marker.x, y: edge.marker.y, distance: edge.distance
     });
   }
   return pairs.sort((a, b) => a.index - b.index);
 }
 
-function matchCameraCorners(pairs, w, h) {
-  const targets = getCameraGuideTargets(w, h);
+function matchCameraCorners(pairs, w, h, profile = getTemplateProfile()) {
+  const targets = getCameraGuideTargets(w, h, profile);
   const byCorner = new Map(pairs.filter(p => p.corner != null).map(p => [p.corner, p]));
   const toleranceX = Math.max(13, (targets[1].x - targets[0].x) * 0.055);
   const toleranceY = Math.max(13, (targets[3].y - targets[0].y) * 0.04);
@@ -285,8 +318,9 @@ function matchCameraCorners(pairs, w, h) {
   });
 }
 
-function warpToTemplate(input, pairs) {
-  const outW = FORM.outW, outH = FORM.outH;
+function warpToTemplate(input, pairs, profile = getTemplateProfile()) {
+  const outW = profile.form.outW, outH = profile.form.outH;
+  const SX = outW / profile.form.w, SY = outH / profile.form.h;
   const sourceNormalized = pairs.map(p => [p.templateX * SX / outW, p.templateY * SY / outH]);
   const destinationNormalized = pairs.map(p => [p.x / input.width, p.y / input.height]);
   const H = homographyFromMany(sourceNormalized, destinationNormalized);
@@ -317,26 +351,26 @@ function warpToTemplate(input, pairs) {
   return out;
 }
 
-function getCameraGuideTargets(w, h) {
+function getCameraGuideTargets(w, h, profile = getTemplateProfile()) {
   // The target boxes are centred on the actual four outer black-marker
   // centres of the supplied sheet (not on the paper's outer edge).
-  const ratio = FORM.w / FORM.h;
+  const ratio = profile.form.w / profile.form.h;
   const guideW = Math.min(w * 0.90, h * 0.90 * ratio);
   const guideH = guideW / ratio;
   const left = (w - guideW) / 2, top = (h - guideH) / 2;
-  return [
-    [61.5, 73], [1796.5, 73], [1796.5, 2637.5], [61.5, 2637.5]
-  ].map(([x, y]) => ({ x: left + guideW * x / FORM.w, y: top + guideH * y / FORM.h }));
+  const cornerMarkers = profile.outerMarkers.filter(m => m[2] != null).sort((a, b) => a[2] - b[2]);
+  return cornerMarkers.map(([x, y]) => ({ x: left + guideW * x / profile.form.w, y: top + guideH * y / profile.form.h }));
 }
 
-function findLocalAnchorOffsets(warped) {
+function findLocalAnchorOffsets(warped, profile = getTemplateProfile()) {
   const g = grayscale(warped);
   const comps = connectedSquareComponents(g, warped.width, warped.height, 105, 7, 23)
     .filter(c => c.w <= 20 && c.h <= 20);
   const offsets = [];
   const used = new Set();
   const groupCounts = { id: 0, p1: 0, p2: 0, p3: 0 };
-  for (const [nx, ny, zone] of INTERNAL_ANCHORS) {
+  const SX = profile.form.outW / profile.form.w, SY = profile.form.outH / profile.form.h;
+  for (const [nx, ny, zone] of profile.internalAnchors) {
     const ex = nx * SX, ey = ny * SY;
     let bestIndex = -1, bestD = Infinity;
     for (let i = 0; i < comps.length; i++) {
@@ -382,7 +416,8 @@ function ringEdgeScore(gray, w, h, x, y, radius) {
   return count ? total / count : 0;
 }
 
-function measureBubble(gray, w, h, nativeX, nativeY, offsets, zone = '') {
+function measureBubble(gray, w, h, nativeX, nativeY, offsets, zone = '', profile = getTemplateProfile()) {
+  const SX = profile.form.outW / profile.form.w, SY = profile.form.outH / profile.form.h;
   const baseX = nativeX * SX, baseY = nativeY * SY;
   const [corrX, corrY] = localCorrection(baseX, baseY, offsets, zone);
   const px = baseX + corrX, py = baseY + corrY;
@@ -475,16 +510,16 @@ function classifyDigitColumn(scores) {
   };
 }
 
-function readDigitColumns(gray, w, h, xs, ys, offsets, zone = 'id', classifier = classifyChoice) {
+function readDigitColumns(gray, w, h, xs, ys, offsets, zone = 'id', classifier = classifyChoice, profile = getTemplateProfile()) {
   return xs.map(x => {
-    const scores = ys.map(y => measureBubble(gray, w, h, x, y, offsets, zone));
+    const scores = ys.map(y => measureBubble(gray, w, h, x, y, offsets, zone, profile));
     const choice = classifier(scores);
     return { value: choice.selected == null ? null : String(choice.selected), ...choice, bubbles: scores };
   });
 }
 
-function scoreSingleGroup(gray, w, h, xs, y, offsets, zone = '', classifier = classifyChoice) {
-  const scores = xs.map(x => measureBubble(gray, w, h, x, y, offsets, zone));
+function scoreSingleGroup(gray, w, h, xs, y, offsets, zone = '', classifier = classifyChoice, profile = getTemplateProfile()) {
+  const scores = xs.map(x => measureBubble(gray, w, h, x, y, offsets, zone, profile));
   return { ...classifier(scores), bubbles: scores };
 }
 
@@ -578,12 +613,12 @@ function decodeShortAnswerColumns(columns) {
   };
 }
 
-function readShortAnswer(gray, w, h, xs, ys, offsets) {
+function readShortAnswer(gray, w, h, xs, ys, offsets, profile = getTemplateProfile()) {
   const columns = xs.map((x, columnIndex) => {
-    const digitScores = ys.map(y => measureBubble(gray, w, h, x, y, offsets, 'p3'));
+    const digitScores = ys.map(y => measureBubble(gray, w, h, x, y, offsets, 'p3', profile));
     let special = null, specialToken = null, specialScore = null;
-    if (columnIndex === 0) { special = measureBubble(gray, w, h, x, 2010, offsets, 'p3'); specialToken = '-'; }
-    else if (columnIndex === 1 || columnIndex === 2) { special = measureBubble(gray, w, h, x, 2050, offsets, 'p3'); specialToken = ','; }
+    if (columnIndex === 0) { special = measureBubble(gray, w, h, x, profile.p3MinusY, offsets, 'p3', profile); specialToken = '-'; }
+    else if (columnIndex === 1 || columnIndex === 2) { special = measureBubble(gray, w, h, x, profile.p3CommaY, offsets, 'p3', profile); specialToken = ','; }
     const options = special ? [...digitScores, special] : digitScores;
     const choice = classifyDigitColumn(options);
     const tokenFor = index => index == null ? null : (special && index === 10 ? specialToken : String(index));
@@ -636,14 +671,15 @@ function analyzeBlur(gray, w, h) {
   return sum2 / Math.max(1, n) - mean * mean;
 }
 
-function qualityForBitmap(bitmap) {
+function qualityForBitmap(bitmap, formType = 'BGD-TVL') {
+  const profile = getTemplateProfile(formType);
   // Live camera uses one fixed orientation only: 0 degrees. This prevents the
   // sheet from being silently turned between preview, captured original and
   // OMR analysis. File uploads still use full orientation detection below.
-  const best = chooseOrientation(bitmap, 720, [0]);
+  const best = chooseOrientation(bitmap, 720, [0], profile);
   const blur = analyzeBlur(best.gray, best.w, best.h);
-  const pairs = getOuterFiducialPairs(best.markers);
-  const cornerMatches = matchCameraCorners(pairs, best.w, best.h);
+  const pairs = getOuterFiducialPairs(best.markers, profile);
+  const cornerMatches = matchCameraCorners(pairs, best.w, best.h, profile);
   const matchedCornerCount = cornerMatches.filter(Boolean).length;
   const allCornersMatched = matchedCornerCount === 4;
   const enoughCornersMatched = matchedCornerCount >= 3;
@@ -682,7 +718,8 @@ function normalizeActiveCounts(input = {}) {
   };
 }
 
-async function scanBitmap(bitmap, preferredOrientation = null, requestedCounts = null, requestedAnswerKeys = null) {
+async function scanBitmap(bitmap, preferredOrientation = null, requestedCounts = null, requestedAnswerKeys = null, formType = 'BGD-TVL') {
+  const profile = getTemplateProfile(formType);
   const activeCounts = normalizeActiveCounts(requestedCounts || {});
   // A camera capture explicitly passes 0 and is never rotated. Uploaded image
   // batches without a preferred orientation retain automatic orientation
@@ -692,30 +729,33 @@ async function scanBitmap(bitmap, preferredOrientation = null, requestedCounts =
     : Number.isInteger(preferredOrientation) && [90, 180, 270].includes(Number(preferredOrientation))
       ? [Number(preferredOrientation)]
       : [0, 90, 180, 270];
-  const best = chooseOrientation(bitmap, 1400, angles);
+  const best = chooseOrientation(bitmap, 1400, angles, profile);
   const warnings = [];
-  const fiducials = getOuterFiducialPairs(best.markers);
-  if (fiducials.length < 5 || best.score < 1) {
-    addWarning(warnings, `Chỉ nhận diện được ${fiducials.length}/8 mốc định vị ngoài; cần chụp lại hoặc rà soát thủ công.`);
+  const fiducials = getOuterFiducialPairs(best.markers, profile);
+  const minimumFiducials = profile.key === 'BGD-HTK' ? 6 : 5;
+  if (fiducials.length < minimumFiducials || best.score < 1) {
+    addWarning(warnings, `Chỉ nhận diện được ${fiducials.length}/${profile.outerMarkers.length} mốc định vị ngoài; cần chụp lại hoặc rà soát thủ công.`);
     return { valid: false, warnings, markerCount: best.markers.length, fiducialCount: fiducials.length, orientation: best.angle, answers: null, overlayBlob: null, warpedBlob: null };
   }
   const cornerHits = new Set(fiducials.filter(p => p.corner != null).map(p => p.corner));
   if (cornerHits.size < 4) addWarning(warnings, `Thiếu ${4 - cornerHits.size} mốc góc ngoài; đã dùng ${fiducials.length} mốc định vị còn lại để hiệu chỉnh.`);
   let warped;
-  try { warped = warpToTemplate(best.image, fiducials); }
+  try { warped = warpToTemplate(best.image, fiducials, profile); }
   catch (err) {
     addWarning(warnings, 'Không hiệu chỉnh được phối cảnh từ các mốc vuông: ' + err.message);
     return { valid: false, warnings, markerCount: best.markers.length, fiducialCount: fiducials.length, orientation: best.angle, answers: null, overlayBlob: null, warpedBlob: null };
   }
-  const { gray, offsets, groupCounts } = findLocalAnchorOffsets(warped);
+  const { gray, offsets, groupCounts } = findLocalAnchorOffsets(warped, profile);
   const w = warped.width, h = warped.height;
-  if (offsets.length < 12) addWarning(warnings, 'Ít ô vuông neo bên trong được nhận diện; cần kiểm tra tọa độ các phần.');
-  for (const [zone, label] of [['id', 'SBD/mã đề'], ['p1', 'Phần I'], ['p2', 'Phần II'], ['p3', 'Phần III']]) {
-    if ((groupCounts[zone] || 0) < (zone === 'id' ? 1 : 3)) addWarning(warnings, `Thiếu mốc neo nội bộ tại ${label}; độ tin cậy định vị vùng giảm.`);
+  if (profile.localAnchorMinimum > 0) {
+    if (offsets.length < profile.localAnchorMinimum) addWarning(warnings, 'Ít ô vuông neo bên trong được nhận diện; cần kiểm tra tọa độ các phần.');
+    for (const [zone, label] of [['id', 'SBD/mã đề'], ['p1', 'Phần I'], ['p2', 'Phần II'], ['p3', 'Phần III']]) {
+      if ((groupCounts[zone] || 0) < (zone === 'id' ? 1 : 3)) addWarning(warnings, `Thiếu mốc neo nội bộ tại ${label}; độ tin cậy định vị vùng giảm.`);
+    }
   }
 
-  const sbdDigits = readDigitColumns(gray, w, h, ID_X, ID_Y, offsets, 'id');
-  const codeDigits = readDigitColumns(gray, w, h, CODE_X, ID_Y, offsets, 'id');
+  const sbdDigits = readDigitColumns(gray, w, h, profile.idX, profile.idY, offsets, 'id', classifyChoice, profile);
+  const codeDigits = readDigitColumns(gray, w, h, profile.codeX, profile.idY, offsets, 'id', classifyChoice, profile);
   const sbd = sbdDigits.map(d => d.value == null ? '?' : d.value).join('');
   const examCode = codeDigits.map(d => d.value == null ? '?' : d.value).join('');
   if (!/^[0-9]{8}$/.test(sbd) || sbdDigits.some(d => ['DOUBLE', 'UNCERTAIN'].includes(d.status))) addWarning(warnings, 'Số báo danh chưa đủ 8 số, có ô chưa đọc rõ hoặc tô nhiều đáp án.');
@@ -725,7 +765,7 @@ async function scanBitmap(bitmap, preferredOrientation = null, requestedCounts =
   for (let q = 0; q < 40; q++) {
     if (q >= activeCounts.p1) { p1.push(null); p1Status.push('UNUSED'); continue; }
     const block = Math.floor(q / 10), row = q % 10;
-    const g = scoreSingleGroup(gray, w, h, P1_X[block], P1_Y[row], offsets, 'p1');
+    const g = scoreSingleGroup(gray, w, h, profile.p1X[block], profile.p1Y[row], offsets, 'p1', classifyChoice, profile);
     p1.push(g.selected == null ? null : 'ABCD'[g.selected]);
     p1Status.push(g.status);
     if (g.status === 'RESIDUE') addWarning(warnings, `Phần I câu ${q + 1}: có dấu vết tẩy ở ô lựa chọn khác.`);
@@ -737,7 +777,7 @@ async function scanBitmap(bitmap, preferredOrientation = null, requestedCounts =
     if (q >= activeCounts.p2) { p2.push(Array(4).fill(null)); p2Status.push(Array(4).fill('UNUSED')); continue; }
     const rowAnswers = [], rowStates = [];
     for (let part = 0; part < 4; part++) {
-      const g = scoreSingleGroup(gray, w, h, P2_X[q], P2_Y[part], offsets, 'p2');
+      const g = scoreSingleGroup(gray, w, h, profile.p2X[q], profile.p2Y[part], offsets, 'p2', classifyChoice, profile);
       rowAnswers.push(g.selected == null ? null : g.selected === 0);
       rowStates.push(g.status);
       if (g.status === 'RESIDUE') addWarning(warnings, `Phần II câu ${q + 1}${'abcd'[part]}: có dấu vết tẩy.`);
@@ -749,7 +789,7 @@ async function scanBitmap(bitmap, preferredOrientation = null, requestedCounts =
   const p3 = [], p3Status = [], p3Meta = [];
   for (let q = 0; q < 6; q++) {
     if (q >= activeCounts.p3) { p3.push(''); p3Status.push('UNUSED'); p3Meta.push(null); continue; }
-    const decoded = readShortAnswer(gray, w, h, P3_X[q], P3_Y, offsets);
+    const decoded = readShortAnswer(gray, w, h, profile.p3X[q], profile.p3Y, offsets, profile);
     p3.push(decoded.answer);
     p3Status.push(decoded.status);
     p3Meta.push(decoded);
@@ -767,6 +807,7 @@ async function scanBitmap(bitmap, preferredOrientation = null, requestedCounts =
   const canvas = new OffscreenCanvas(w, h);
   const ctx = canvas.getContext('2d');
   ctx.putImageData(warped, 0, 0);
+  const SX = profile.form.outW / profile.form.w, SY = profile.form.outH / profile.form.h;
   const drawBubble = (x, y, color, r = 10) => {
     ctx.beginPath(); ctx.arc(x * SX, y * SY, r, 0, Math.PI * 2);
     ctx.strokeStyle = color; ctx.lineWidth = 2.3; ctx.stroke();
@@ -800,25 +841,25 @@ async function scanBitmap(bitmap, preferredOrientation = null, requestedCounts =
   for (let col = 0; col < sbdDigits.length; col++) {
     for (let digit = 0; digit < 10; digit++) {
       const selected = sbdDigits[col].status === 'MARKED' && sbdDigits[col].value === String(digit);
-      drawBubble(ID_X[col], ID_Y[digit], selected ? '#16834a' : colorFor(sbdDigits[col].status), 7.5);
+      drawBubble(profile.idX[col], profile.idY[digit], selected ? '#16834a' : colorFor(sbdDigits[col].status), 7.5);
     }
   }
   for (let col = 0; col < codeDigits.length; col++) {
     for (let digit = 0; digit < 10; digit++) {
       const selected = codeDigits[col].status === 'MARKED' && codeDigits[col].value === String(digit);
-      drawBubble(CODE_X[col], ID_Y[digit], selected ? '#16834a' : colorFor(codeDigits[col].status), 7.5);
+      drawBubble(profile.codeX[col], profile.idY[digit], selected ? '#16834a' : colorFor(codeDigits[col].status), 7.5);
     }
   }
   for (let q = 0; q < activeCounts.p1; q++) {
     const b = Math.floor(q / 10), r = q % 10;
-    for (let c = 0; c < 4; c++) drawBubble(P1_X[b][c], P1_Y[r], p1Status[q] === 'MARKED' && p1[q] === 'ABCD'[c] ? '#16834a' : colorFor(p1Status[q]), 10);
+    for (let c = 0; c < 4; c++) drawBubble(profile.p1X[b][c], profile.p1Y[r], p1Status[q] === 'MARKED' && p1[q] === 'ABCD'[c] ? '#16834a' : colorFor(p1Status[q]), 10);
     const expected = String(expectedKey?.p1?.[q] ?? '').trim().toUpperCase();
     const selected = String(p1[q] ?? '').toUpperCase();
-    if (selected && /^[ABCD]$/.test(expected) && selected !== expected) drawWrongX(P1_X[b]['ABCD'.indexOf(selected)], P1_Y[r]);
+    if (selected && /^[ABCD]$/.test(expected) && selected !== expected) drawWrongX(profile.p1X[b]['ABCD'.indexOf(selected)], profile.p1Y[r]);
   }
   for (let q = 0; q < activeCounts.p2; q++) for (let r = 0; r < 4; r++) for (let c = 0; c < 2; c++) {
     const st = p2Status[q][r];
-    drawBubble(P2_X[q][c], P2_Y[r], p2[q][r] != null && (p2[q][r] === (c === 0)) ? '#16834a' : colorFor(st), 10);
+    drawBubble(profile.p2X[q][c], profile.p2Y[r], p2[q][r] != null && (p2[q][r] === (c === 0)) ? '#16834a' : colorFor(st), 10);
   }
   if (expectedKey) {
     for (let q = 0; q < activeCounts.p2; q++) for (let r = 0; r < 4; r++) {
@@ -826,7 +867,7 @@ async function scanBitmap(bitmap, preferredOrientation = null, requestedCounts =
       const got = p2[q]?.[r];
       if (got == null || !['Đ', 'D', 'S', 'SAI', 'TRUE', 'FALSE', '1', '0'].includes(expected)) continue;
       const correct = expectedTrue(expected);
-      if (got !== correct) drawWrongX(P2_X[q][got ? 0 : 1], P2_Y[r]);
+      if (got !== correct) drawWrongX(profile.p2X[q][got ? 0 : 1], profile.p2Y[r]);
     }
   }
   for (let q = 0; q < activeCounts.p3; q++) {
@@ -836,13 +877,13 @@ async function scanBitmap(bitmap, preferredOrientation = null, requestedCounts =
       if (mode === 'UNUSED') continue;
       for (let r = 0; r < 10; r++) {
         const color = p3BubbleOverlayColor(meta, c, String(r));
-        drawBubble(P3_X[q][c], P3_Y[r], color || '#aab5ae', 9.5);
+        drawBubble(profile.p3X[q][c], profile.p3Y[r], color || '#aab5ae', 9.5);
       }
-      const specialY = c === 0 ? 2010 : (c === 1 || c === 2 ? 2050 : null);
+      const specialY = c === 0 ? profile.p3MinusY : (c === 1 || c === 2 ? profile.p3CommaY : null);
       const specialToken = c === 0 ? '-' : (c === 1 || c === 2 ? ',' : null);
       if (specialY != null) {
         const color = p3BubbleOverlayColor(meta, c, specialToken);
-        drawBubble(P3_X[q][c], specialY, color || '#aab5ae', 9.5);
+        drawBubble(profile.p3X[q][c], specialY, color || '#aab5ae', 9.5);
       }
     }
     const expected = parseComparable(expectedKey?.p3?.[q]);
@@ -851,9 +892,9 @@ async function scanBitmap(bitmap, preferredOrientation = null, requestedCounts =
       const tokens = meta?.tokensByColumn || [];
       tokens.forEach((token, c) => {
         if (token == null) return;
-        if (/^[0-9]$/.test(String(token))) drawWrongX(P3_X[q][c], P3_Y[Number(token)], 6.8);
-        else if (token === '-') drawWrongX(P3_X[q][c], 2010, 6.8);
-        else if (token === ',') drawWrongX(P3_X[q][c], 2050, 6.8);
+        if (/^[0-9]$/.test(String(token))) drawWrongX(profile.p3X[q][c], profile.p3Y[Number(token)], 6.8);
+        else if (token === '-') drawWrongX(profile.p3X[q][c], profile.p3MinusY, 6.8);
+        else if (token === ',') drawWrongX(profile.p3X[q][c], profile.p3CommaY, 6.8);
       });
     }
   }
@@ -868,15 +909,15 @@ async function scanBitmap(bitmap, preferredOrientation = null, requestedCounts =
 }
 
 self.onmessage = async (event) => {
-  const { id, type, bitmap, orientation, activeCounts, answerKeys } = event.data || {};
+  const { id, type, bitmap, orientation, activeCounts, answerKeys, formType } = event.data || {};
   try {
     if (!bitmap) throw new Error('Thiếu dữ liệu ảnh');
     if (type === 'quality') {
-      const result = qualityForBitmap(bitmap);
+      const result = qualityForBitmap(bitmap, formType);
       bitmap.close?.();
       self.postMessage({ id, type, result });
     } else if (type === 'scan') {
-      const result = await scanBitmap(bitmap, orientation, activeCounts, answerKeys);
+      const result = await scanBitmap(bitmap, orientation, activeCounts, answerKeys, formType);
       bitmap.close?.();
       self.postMessage({ id, type, result });
     } else {
