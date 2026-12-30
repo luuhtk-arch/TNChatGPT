@@ -75,7 +75,7 @@ const TEMPLATE_PROFILES = {
     // HTK fiducials are visibly smaller than TVL fiducials on the printed
     // artwork. On a phone preview (downscaled to 720 px) they can be 8–11 px
     // when the sheet is held slightly farther from the lens.
-    detection: { threshold: 115, minSideRatio: 0.003, minSideFloor: 4, minDensity: 0.80, minSquareRatio: 0.72, maxSquareRatio: 1.38 },
+    detection: { threshold: 115, minSideRatio: 0.003, minSideFloor: 4, minDensity: 0.80, minSquareRatio: 0.72, maxSquareRatio: 1.38, cameraMinDensity: 0.68, cameraMinSquareRatio: 0.62, cameraMaxSquareRatio: 1.44 },
     cameraMinFiducials: 5,
     cameraGuideScale: 0.98,
     // Eleven printed horizontal black bars along the outer edge beside the
@@ -94,6 +94,27 @@ const TEMPLATE_PROFILES = {
     scoreOverlay: 'header-banner'
   }
 };
+
+// New HTK artwork: the digits 0-9 are printed beside the grid, not inside
+// the bubbles. Keep this as a distinct per-session profile so legacy sessions
+// continue using the original HTK coordinates and classifier unchanged.
+TEMPLATE_PROFILES['BGD-HTK-NEW'] = {
+  ...TEMPLATE_PROFILES['BGD-HTK'],
+  key: 'BGD-HTK-NEW',
+  label: 'Phiếu BGD-HTK (mẫu mới)',
+  idX: [1435, 1474, 1514, 1555, 1594, 1634, 1674, 1713],
+  codeX: [1793, 1832, 1871, 1910],
+  // For each digit row, the new bubbles sit about 16 native pixels below
+  // the corresponding identity guide bar. Per-row tick correction then
+  // follows paper skew/warp in the captured sheet.
+  idY: [328.5, 385.5, 442.5, 499.5, 556.5, 614, 672, 729, 786, 844.5],
+  identityReadMode: 'blank-bubble-grid'
+};
+
+function isHTKProfile(profile) {
+  return String(profile?.key || '').startsWith('BGD-HTK');
+}
+
 function getTemplateProfile(formType) {
   return TEMPLATE_PROFILES[formType] || TEMPLATE_PROFILES['BGD-TVL'];
 }
@@ -140,13 +161,49 @@ function grayscale(imageData) {
   return g;
 }
 
+// Build a local illumination threshold for camera preselection. A summed-area
+// table gives a local mean cheaply; the threshold follows shadows/highlights
+// without changing the fixed-threshold scanner used by the answer-reading path.
+function buildAdaptiveThresholdMap(gray, w, h, baseThreshold = 105) {
+  const stride = w + 1;
+  const integral = new Uint32Array((w + 1) * (h + 1));
+  for (let y = 1; y <= h; y++) {
+    let rowSum = 0;
+    const src = (y - 1) * w;
+    const row = y * stride, prev = (y - 1) * stride;
+    for (let x = 1; x <= w; x++) {
+      rowSum += gray[src + x - 1];
+      integral[row + x] = integral[prev + x] + rowSum;
+    }
+  }
+  const map = new Uint8Array(w * h);
+  const radius = clamp(Math.round(Math.min(w, h) * 0.025), 8, 22);
+  const minThreshold = Math.max(8, baseThreshold - 95);
+  const maxThreshold = Math.min(210, baseThreshold + 60);
+  for (let y = 0; y < h; y++) {
+    const y0 = Math.max(0, y - radius), y1 = Math.min(h, y + radius + 1);
+    const top = y0 * stride, bottom = y1 * stride;
+    for (let x = 0; x < w; x++) {
+      const x0 = Math.max(0, x - radius), x1 = Math.min(w, x + radius + 1);
+      const area = Math.max(1, (x1 - x0) * (y1 - y0));
+      const sum = integral[bottom + x1] - integral[top + x1]
+        - integral[bottom + x0] + integral[top + x0];
+      const localMean = sum / area;
+      const adaptive = localMean - Math.max(18, localMean * 0.14);
+      map[y * w + x] = clamp(Math.round(adaptive), minThreshold, maxThreshold);
+    }
+  }
+  return map;
+}
+
 function connectedSquareComponents(gray, w, h, threshold, minSide, maxSide, minRatio = 0.74, maxRatio = 1.28, minDensity = 0.68) {
   const n = w * h;
+  const isDark = (index) => gray[index] < (typeof threshold === 'number' ? threshold : threshold[index]);
   const seen = new Uint8Array(n);
-  const queue = new Int32Array(n); 
+  const queue = new Int32Array(n);
   const out = [];
   for (let start = 0; start < n; start++) {
-    if (seen[start] || gray[start] >= threshold) continue;
+    if (seen[start] || !isDark(start)) continue;
     let head = 0, tail = 0;
     queue[tail++] = start; seen[start] = 1;
     let minX = w, minY = h, maxX = -1, maxY = -1, area = 0;
@@ -157,10 +214,10 @@ function connectedSquareComponents(gray, w, h, threshold, minSide, maxSide, minR
       if (x < minX) minX = x; if (x > maxX) maxX = x;
       if (y < minY) minY = y; if (y > maxY) maxY = y;
       let ni;
-      if (x > 0) { ni = idx - 1; if (!seen[ni] && gray[ni] < threshold) { seen[ni] = 1; if (tail < queue.length) queue[tail++] = ni; } }
-      if (x + 1 < w) { ni = idx + 1; if (!seen[ni] && gray[ni] < threshold) { seen[ni] = 1; if (tail < queue.length) queue[tail++] = ni; } }
-      if (y > 0) { ni = idx - w; if (!seen[ni] && gray[ni] < threshold) { seen[ni] = 1; if (tail < queue.length) queue[tail++] = ni; } }
-      if (y + 1 < h) { ni = idx + w; if (!seen[ni] && gray[ni] < threshold) { seen[ni] = 1; if (tail < queue.length) queue[tail++] = ni; } }
+      if (x > 0) { ni = idx - 1; if (!seen[ni] && isDark(ni)) { seen[ni] = 1; if (tail < queue.length) queue[tail++] = ni; } }
+      if (x + 1 < w) { ni = idx + 1; if (!seen[ni] && isDark(ni)) { seen[ni] = 1; if (tail < queue.length) queue[tail++] = ni; } }
+      if (y > 0) { ni = idx - w; if (!seen[ni] && isDark(ni)) { seen[ni] = 1; if (tail < queue.length) queue[tail++] = ni; } }
+      if (y + 1 < h) { ni = idx + w; if (!seen[ni] && isDark(ni)) { seen[ni] = 1; if (tail < queue.length) queue[tail++] = ni; } }
     }
     const bw = maxX - minX + 1, bh = maxY - minY + 1;
     if (area > maxSide * maxSide * 2.5 || bw < minSide || bh < minSide || bw > maxSide || bh > maxSide) continue;
@@ -329,8 +386,8 @@ function getOuterFiducialPairs(markers, profile = getTemplateProfile()) {
 function matchCameraCorners(pairs, w, h, profile = getTemplateProfile()) {
   const targets = getCameraGuideTargets(w, h, profile);
   const byCorner = new Map(pairs.filter(p => p.corner != null).map(p => [p.corner, p]));
-  const toleranceX = Math.max(13, (targets[1].x - targets[0].x) * (profile.key === 'BGD-HTK' ? 0.085 : 0.055));
-  const toleranceY = Math.max(13, (targets[3].y - targets[0].y) * (profile.key === 'BGD-HTK' ? 0.08 : 0.04));
+  const toleranceX = Math.max(13, (targets[1].x - targets[0].x) * (isHTKProfile(profile) ? 0.085 : 0.055));
+  const toleranceY = Math.max(13, (targets[3].y - targets[0].y) * (isHTKProfile(profile) ? 0.08 : 0.04));
   return [0, 1, 2, 3].map(index => {
     const pair = byCorner.get(index);
     if (!pair) return false;
@@ -338,6 +395,291 @@ function matchCameraCorners(pairs, w, h, profile = getTemplateProfile()) {
     return Math.abs(pair.x - target.x) <= toleranceX
       && Math.abs(pair.y - target.y) <= toleranceY;
   });
+}
+
+
+// Multi-sheet pre-selector. It only detects and ranks paper regions; answer
+// reading/scoring below remains the existing pipeline.
+function orderQuad(points) {
+  const pick = (fn) => points.reduce((best, p) => fn(p) < fn(best) ? p : best);
+  const tl = pick(p => p.x + p.y);
+  const br = pick(p => -(p.x + p.y));
+  const tr = pick(p => -(p.x - p.y));
+  const bl = pick(p => p.x - p.y);
+  const ordered = [tl, tr, br, bl];
+  if (new Set(ordered).size !== 4) return null;
+  const cross = [];
+  for (let i = 0; i < 4; i++) {
+    const a = ordered[i], b = ordered[(i + 1) % 4], c = ordered[(i + 2) % 4];
+    cross.push((b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x));
+  }
+  if (cross.some(v => v <= 1)) return null;
+  return ordered;
+}
+
+function distance2(a, b) { return (a.x - b.x) ** 2 + (a.y - b.y) ** 2; }
+
+// Four detected outer fiducials must describe one large, rectangle-like sheet.
+// Perspective can skew a printed rectangle, so the limits are deliberately
+// wider than exact 90-degree geometry while rejecting collapsed/mixed quads.
+function assessLargeRectangle(quad, imageWidth, imageHeight) {
+  if (!Array.isArray(quad) || quad.length !== 4) return { ok: false, score: 0, areaRatio: 0 };
+  const [tl, tr, br, bl] = quad;
+  const edge = (a, b) => ({ x: b.x - a.x, y: b.y - a.y });
+  const length = v => Math.hypot(v.x, v.y);
+  const topV = edge(tl, tr), rightV = edge(tr, br);
+  const bottomV = edge(bl, br), leftV = edge(tl, bl);
+  const top = length(topV), right = length(rightV), bottom = length(bottomV), left = length(leftV);
+  if ([top, right, bottom, left].some(v => !Number.isFinite(v) || v < 1))
+    return { ok: false, score: 0, areaRatio: 0 };
+
+  const angleAt = (prev, current, next) => {
+    const a = { x: prev.x - current.x, y: prev.y - current.y };
+    const b = { x: next.x - current.x, y: next.y - current.y };
+    const denominator = Math.max(1e-9, length(a) * length(b));
+    return Math.acos(clamp((a.x * b.x + a.y * b.y) / denominator, -1, 1)) * 180 / Math.PI;
+  };
+  const angles = [
+    angleAt(bl, tl, tr), angleAt(tl, tr, br),
+    angleAt(tr, br, bl), angleAt(br, bl, tl)
+  ];
+  const minAngle = Math.min(...angles), maxAngle = Math.max(...angles);
+  // An oblique camera view is allowed, but a near-flat or severely skewed
+  // four-point shape is not accepted as a sheet rectangle.
+  if (minAngle < 38 || maxAngle > 142) return { ok: false, score: 0, areaRatio: 0, angles };
+
+  const directionDifference = (a, b) => {
+    const aa = Math.atan2(a.y, a.x), bb = Math.atan2(b.y, b.x);
+    let d = Math.abs((aa - bb) * 180 / Math.PI) % 360;
+    if (d > 180) d = 360 - d;
+    return Math.min(d, 180 - d);
+  };
+  const horizontalSkew = directionDifference(topV, bottomV);
+  const verticalSkew = directionDifference(leftV, rightV);
+  const horizontalBalance = Math.min(top, bottom) / Math.max(top, bottom);
+  const verticalBalance = Math.min(left, right) / Math.max(left, right);
+  if (horizontalBalance < 0.45 || verticalBalance < 0.45
+      || horizontalSkew > 48 || verticalSkew > 48)
+    return { ok: false, score: 0, areaRatio: 0, angles };
+
+  const polygonArea = Math.abs(quad.reduce((sum, point, index) => {
+    const next = quad[(index + 1) % 4];
+    return sum + point.x * next.y - next.x * point.y;
+  }, 0)) / 2;
+  const areaRatio = polygonArea / Math.max(1, imageWidth * imageHeight);
+  // Reject tiny groups of four black squares: the markers must form the
+  // dominant, large rectangle of a complete sheet in the camera frame.
+  if (areaRatio < 0.04) return { ok: false, score: 0, areaRatio, angles };
+
+  const meanAngleError = angles.reduce((sum, value) => sum + Math.abs(90 - value), 0) / 4;
+  const angleScore = clamp(1 - meanAngleError / 60, 0, 1);
+  const skewScore = clamp(1 - (horizontalSkew + verticalSkew) / 100, 0, 1);
+  const balanceScore = (horizontalBalance + verticalBalance) / 2;
+  const score = angleScore * 0.45 + skewScore * 0.25 + balanceScore * 0.30;
+  return { ok: score >= 0.42, score, areaRatio, angles,
+    horizontalSkew, verticalSkew, horizontalBalance, verticalBalance };
+}
+function projectWithHomography(H, u, v) {
+  const den = H[6] * u + H[7] * v + 1;
+  if (Math.abs(den) < 1e-9) return null;
+  return { x: (H[0] * u + H[1] * v + H[2]) / den,
+    y: (H[3] * u + H[4] * v + H[5]) / den };
+}
+
+function buildPairsFromCorners(cornersNormalized, markerComponents, w, h, profile = getTemplateProfile()) {
+  if (!Array.isArray(cornersNormalized) || cornersNormalized.length !== 4) return [];
+  const targets = profile.outerMarkers;
+  const minX = Math.min(...targets.map(m => m[0])), maxX = Math.max(...targets.map(m => m[0]));
+  const minY = Math.min(...targets.map(m => m[1])), maxY = Math.max(...targets.map(m => m[1]));
+  const templateCorners = targets.filter(m => m[2] != null).sort((a, b) => a[2] - b[2]);
+  if (templateCorners.length !== 4) return [];
+  const src = templateCorners.map(([x, y]) => [(x - minX) / Math.max(1, maxX - minX), (y - minY) / Math.max(1, maxY - minY)]);
+  const actualCorners = cornersNormalized.map(p => ({ x: p.x * w, y: p.y * h }));
+  const dst = actualCorners.map(p => [p.x / w, p.y / h]);
+  let H;
+  try { H = homographyFromMany(src, dst); } catch (_) { return []; }
+
+  const used = new Set();
+  const pairs = [];
+  const widthPx = (Math.hypot(actualCorners[1].x - actualCorners[0].x, actualCorners[1].y - actualCorners[0].y)
+    + Math.hypot(actualCorners[2].x - actualCorners[3].x, actualCorners[2].y - actualCorners[3].y)) / 2;
+  const tolerance = Math.max(8, widthPx * 0.045);
+  const cornerByIndex = new Map(templateCorners.map((m, i) => [m[2], actualCorners[i]]));
+
+  for (let index = 0; index < targets.length; index++) {
+    const [tx, ty, corner] = targets[index];
+    const u = (tx - minX) / Math.max(1, maxX - minX);
+    const v = (ty - minY) / Math.max(1, maxY - minY);
+    let point = null, distance = 0;
+    if (corner != null) {
+      point = cornerByIndex.get(corner);
+      // Reserve the corresponding detected connected component when present.
+      let nearestIndex = -1, nearestD2 = Infinity;
+      markerComponents.forEach((m, i) => {
+        const d2 = distance2(m, point);
+        if (d2 < nearestD2) { nearestD2 = d2; nearestIndex = i; }
+      });
+      if (nearestIndex >= 0 && nearestD2 <= Math.max(8, tolerance * 0.55) ** 2) used.add(nearestIndex);
+    } else {
+      const projected = projectWithHomography(H, u, v);
+      if (!projected) continue;
+      const expected = { x: projected.x * w, y: projected.y * h };
+      let nearestIndex = -1, nearestD2 = tolerance * tolerance;
+      markerComponents.forEach((m, i) => {
+        if (used.has(i)) return;
+        const d2 = distance2(m, expected);
+        if (d2 < nearestD2) { nearestD2 = d2; nearestIndex = i; }
+      });
+      if (nearestIndex < 0) continue;
+      used.add(nearestIndex);
+      point = markerComponents[nearestIndex];
+      distance = Math.sqrt(nearestD2);
+    }
+    if (!point) continue;
+    pairs.push({ index, corner: corner == null ? null : corner, templateX: tx, templateY: ty,
+      u, v, x: point.x, y: point.y, distance });
+  }
+  return pairs.sort((a, b) => a.index - b.index);
+}
+
+function preselectionSettings(w, profile) {
+  const detection = profile.detection || {};
+  const minSideRatio = Number.isFinite(detection.preselectMinSideRatio)
+    ? detection.preselectMinSideRatio : (profile.key === 'BGD-TVL' ? 0.009 : (detection.minSideRatio || 0.003));
+  const minSideFloor = Number.isFinite(detection.preselectMinSideFloor)
+    ? detection.preselectMinSideFloor : (profile.key === 'BGD-TVL' ? 5 : (detection.minSideFloor || 4));
+  return {
+    baseThreshold: Number.isFinite(detection.threshold) ? detection.threshold : 105,
+    minSide: Math.max(minSideFloor, Math.round(w * minSideRatio)),
+    maxSide: Math.max(60, Math.round(w * 0.065)),
+    minRatio: detection.cameraMinSquareRatio || detection.minSquareRatio || 0.58,
+    maxRatio: detection.cameraMaxSquareRatio || detection.maxSquareRatio || 1.58,
+    minDensity: detection.cameraMinDensity || detection.minDensity || 0.68
+  };
+}
+
+function findPreselectionComponents(gray, w, h, profile = getTemplateProfile()) {
+  const settings = preselectionSettings(w, profile);
+  const thresholdMap = buildAdaptiveThresholdMap(gray, w, h, settings.baseThreshold);
+  return connectedSquareComponents(gray, w, h, thresholdMap, settings.minSide, settings.maxSide,
+    settings.minRatio, settings.maxRatio, settings.minDensity);
+}
+
+function findSheetCandidates(imageData, profile = getTemplateProfile(), suppliedGray = null, suppliedComponents = null) {
+  const w = imageData.width, h = imageData.height;
+  const gray = suppliedGray || grayscale(imageData);
+  const components = suppliedComponents || findPreselectionComponents(gray, w, h, profile);
+  // Stage 1: keep a bounded pool of square-like components. Stage 2 below
+  // applies cheap size/quad/ratio tests before attempting perspective support
+  // matching, which avoids expensive homography work for implausible groups.
+  const pool = components.slice().sort((a, b) => b.w - a.w).slice(0, 24);
+  if (pool.length < 4) return [];
+
+  const targets = profile.outerMarkers;
+  const nonCornerCount = targets.filter(m => m[2] == null).length;
+  const expectedRatio = profile.form.w / profile.form.h;
+  const candidates = [];
+  let rectangleRejectedCount = 0;
+  for (let a = 0; a < pool.length - 3; a++) for (let b = a + 1; b < pool.length - 2; b++)
+    for (let c = b + 1; c < pool.length - 1; c++) for (let d = c + 1; d < pool.length; d++) {
+      const raw = [pool[a], pool[b], pool[c], pool[d]];
+      const sizes = raw.map(m => (m.w + m.h) / 2);
+      const minSize = Math.min(...sizes), maxSize = Math.max(...sizes);
+      if (minSize / Math.max(1, maxSize) < 0.43) continue;
+      const quad = orderQuad(raw);
+      if (!quad) continue;
+      const rectangleCheck = assessLargeRectangle(quad, w, h);
+      if (!rectangleCheck.ok) { rectangleRejectedCount++; continue; }
+      const [tl, tr, br, bl] = quad;
+      const top = Math.hypot(tr.x - tl.x, tr.y - tl.y);
+      const bottom = Math.hypot(br.x - bl.x, br.y - bl.y);
+      const left = Math.hypot(bl.x - tl.x, bl.y - tl.y);
+      const right = Math.hypot(br.x - tr.x, br.y - tr.y);
+      const widthPx = (top + bottom) / 2, heightPx = (left + right) / 2;
+      const ratio = widthPx / Math.max(1, heightPx);
+      if (ratio < Math.max(0.42, expectedRatio * 0.62) || ratio > Math.min(0.92, expectedRatio * 1.25)) continue;
+      if (top / Math.max(1, bottom) < 0.42 || top / Math.max(1, bottom) > 2.35) continue;
+      if (left / Math.max(1, right) < 0.42 || left / Math.max(1, right) > 2.35) continue;
+      const area = Math.abs(quad.reduce((sum, point, index) => {
+        const next = quad[(index + 1) % 4]; return sum + point.x * next.y - next.x * point.y;
+      }, 0)) / 2;
+      if (area < w * h * 0.04) continue;
+
+      const corners = quad.map(point => ({ x: point.x / w, y: point.y / h }));
+      const pairs = buildPairsFromCorners(corners, pool, w, h, profile);
+      const cornerPairs = pairs.filter(pair => pair.corner != null);
+      const supportCount = pairs.length - cornerPairs.length;
+      // Never extrapolate a missing corner. Additional template fiducials
+      // prevent four corners from different sheets being combined.
+      if (cornerPairs.length !== 4 || pairs.length < Math.max(6, profile.cameraMinFiducials || 5) || supportCount < 2) continue;
+      const supportResiduals = pairs.filter(pair => pair.corner == null).map(pair => pair.distance || 0);
+      const maxSupportResidual = supportResiduals.length ? Math.max(...supportResiduals) : Infinity;
+      const supportResidualLimit = Math.max(4, widthPx * 0.017);
+      if (maxSupportResidual > supportResidualLimit) continue;
+      const supportRatio = supportCount / Math.max(1, nonCornerCount);
+      const sizeConsistency = minSize / Math.max(1, maxSize);
+      const ratioScore = clamp(1 - Math.abs(ratio - expectedRatio) / 0.42, 0, 1);
+      const horizontalBalance = clamp(1 - Math.abs(Math.log(top / Math.max(1, bottom))) / 1.15, 0, 1);
+      const verticalBalance = clamp(1 - Math.abs(Math.log(left / Math.max(1, right))) / 1.15, 0, 1);
+      const density = raw.reduce((sum, marker) => sum + (marker.density || 0), 0) / raw.length;
+      const geometryScore = ratioScore * 0.55 + horizontalBalance * 0.225 + verticalBalance * 0.225;
+      const residualScore = clamp(1 - maxSupportResidual / supportResidualLimit, 0, 1);
+      const score = Math.round(18 * sizeConsistency + 20 * geometryScore + 38 * supportRatio
+        + 5 * clamp(density, 0, 1) + 9 * residualScore + 10 * rectangleCheck.score);
+      const center = { x: corners.reduce((sum, point) => sum + point.x, 0) / 4,
+        y: corners.reduce((sum, point) => sum + point.y, 0) / 4 };
+      // Preserve each detected outer square's bounding box alongside its
+      // center, so the UI can require the complete square to sit inside its
+      // corresponding on-screen alignment rectangle.
+      const cornerBoxes = quad.map(point => ({
+        x: (point.x - point.w / 2) / w,
+        y: (point.y - point.h / 2) / h,
+        w: point.w / w,
+        h: point.h / h
+      }));
+      const stabilityPoints = pairs.map(pair => ({ index: pair.index, x: pair.x / w, y: pair.y / h }));
+      if (score < 65) continue;
+      candidates.push({ corners, cornerBoxes, center, score, ratio: Number(ratio.toFixed(3)),
+        rectangularityScore: Number(rectangleCheck.score.toFixed(3)),
+        areaRatio: Number(rectangleCheck.areaRatio.toFixed(4)),
+        fiducialCount: pairs.length, supportCount, maxSupportResidual, stabilityPoints, pairs });
+    }
+
+  candidates.sort((a, b) => b.score - a.score);
+  const unique = [];
+  for (const candidate of candidates) {
+    const duplicate = unique.some(existing => {
+      const centerDistance = Math.hypot(candidate.center.x - existing.center.x, candidate.center.y - existing.center.y);
+      const cornerDistance = candidate.corners.reduce((sum, point, index) => sum + Math.hypot(point.x - existing.corners[index].x, point.y - existing.corners[index].y), 0) / 4;
+      return centerDistance < 0.012 && cornerDistance < 0.015;
+    });
+    if (!duplicate) unique.push(candidate);
+    if (unique.length >= 8) break;
+  }
+  // Keep this diagnostic on the local array for the camera status message.
+  unique.rectangleRejectedCount = rectangleRejectedCount;
+  return unique;
+}
+
+function chooseSheetCandidate(candidates, selectedCenter = null) {
+  if (!candidates.length) return { selected: null, ambiguous: false };
+  if (selectedCenter && Number.isFinite(selectedCenter.x) && Number.isFinite(selectedCenter.y)) {
+    const nearest = candidates.map(candidate => {
+      const centerDistance = Math.hypot(candidate.center.x - selectedCenter.x, candidate.center.y - selectedCenter.y);
+      const cornerDistance = Array.isArray(selectedCenter.corners) && selectedCenter.corners.length === 4
+        ? candidate.corners.reduce((sum, point, index) => sum + Math.hypot(point.x - selectedCenter.corners[index].x, point.y - selectedCenter.corners[index].y), 0) / 4
+        : 0;
+      return { candidate, centerDistance, cornerDistance, d: centerDistance + cornerDistance * 0.65 };
+    }).sort((a, b) => a.d - b.d)[0];
+    const sameSheet = nearest && nearest.centerDistance <= 0.12
+      && (!Array.isArray(selectedCenter.corners) || nearest.cornerDistance <= 0.085);
+    return sameSheet
+      ? { selected: nearest.candidate, ambiguous: false, manuallySelected: true }
+      : { selected: null, ambiguous: false, selectedLost: true };
+  }
+  const first = candidates[0], second = candidates[1];
+  const ambiguous = !!second && second.score >= Math.max(58, first.score - 12);
+  return { selected: ambiguous ? null : first, ambiguous };
 }
 
 function warpToTemplate(input, pairs, profile = getTemplateProfile()) {
@@ -429,7 +771,7 @@ function fitLine(points, xKey, yKey) {
 
 function detectHTKIdentityTicks(gray, w, h, profile = getTemplateProfile()) {
   const spec = profile.identityTicks;
-  if (profile.key !== 'BGD-HTK' || !spec) {
+  if (!isHTKProfile(profile) || !spec) {
     return { rowAdjustments: null, detected: 0, total: 0, anchors: [] };
   }
   const SX = profile.form.outW / profile.form.w;
@@ -633,7 +975,8 @@ function classifyChoice(scores) {
     status = 'DOUBLE';
   } else if (first.score >= 0.23 && first.score - second.score >= 0.11) {
     selected = first.i;
-    status = second.score >= 0.10 ? 'RESIDUE' : 'MARKED';
+    // Slightly less sensitive residue flag: ignore very faint secondary traces.
+    status = second.score >= 0.11 ? 'RESIDUE' : 'MARKED';
   } else if (first.score >= 0.11) {
     status = 'UNCERTAIN';
   }
@@ -642,9 +985,9 @@ function classifyChoice(scores) {
 
 function classifyDigitColumn(scores) {
   // Ten digits are alternatives in one column. Use both absolute ink and
-  // separation from the other nine bubbles. Pencil marks are often lighter
-  // than pen marks, so a clear, unique mid-strength mark is retained as
-  // RESIDUE (readable but flagged) instead of being discarded as no answer.
+  // separation from the other nine bubbles. A unique mid-strength mark is
+  // retained as an answer; it is flagged as RESIDUE only when a second bubble
+  // also carries a visible signal consistent with an erased previous choice.
   const ranked = scores.map((score, i) => ({ ...score, i })).sort((a, b) => b.score - a.score);
   const first = ranked[0] || { score: 0, i: -1, coverage: 0, mean: 0 };
   const second = ranked[1] || { score: 0, i: -1 };
@@ -663,11 +1006,11 @@ function classifyDigitColumn(scores) {
     status = 'DOUBLE';
   } else if (first.score >= 0.17 && contrast >= 0.095 && margin >= 0.055) {
     selected = first.i;
-    status = second.score >= 0.095 ? 'RESIDUE' : 'MARKED';
+    status = second.score >= 0.105 ? 'RESIDUE' : 'MARKED';
   } else if (first.score >= 0.11 && contrast >= 0.065 && margin >= 0.04 && first.coverage >= 0.07) {
-    // Unique but lighter fill: keep its digit, mark orange for a quick review.
+    // Keep a single moderate-strength digit, but only flag erasure when a second bubble has a visible signal.
     selected = first.i;
-    status = 'RESIDUE';
+    status = second.score >= 0.085 ? 'RESIDUE' : 'MARKED';
   } else if (candidate != null) {
     status = 'UNCERTAIN';
   }
@@ -675,6 +1018,54 @@ function classifyDigitColumn(scores) {
     selected, candidate, status, top: first.score, second: second.score,
     margin, baseline, contrast, noise,
     confidence: first.score > 0 ? clamp((contrast / Math.max(0.08, first.score)) * (margin / Math.max(0.08, first.score)), 0, 1) : 0
+  };
+}
+
+// Classifier for the revised HTK identity grid. Its bubbles are blank
+// (no digit glyph inside), so the ten alternatives can be scored against the
+// per-column median/noise baseline. It intentionally ignores weak secondary
+// signals caused by paper texture or nearby handwriting.
+function classifyHTKNewIdentityColumn(scores) {
+  const ranked = scores.map((score, i) => ({ ...score, i })).sort((a, b) => b.score - a.score);
+  const first = ranked[0] || { score: 0, i: -1, coverage: 0, mean: 0 };
+  const second = ranked[1] || { score: 0, i: -1, coverage: 0, mean: 0 };
+  const values = scores.map(s => s.score);
+  const baseline = median(values);
+  const noise = median(values.map(v => Math.abs(v - baseline)));
+  const contrast = first.score - baseline;
+  const margin = first.score - second.score;
+  const ratio = first.score > 0 ? second.score / first.score : 0;
+  const candidate = first.score >= 0.075 && contrast >= Math.max(0.04, noise * 2.2)
+    ? first.i : null;
+  let selected = null, status = 'EMPTY';
+
+  // Two substantial marks with similar strength are a genuine multi-mark.
+  if (first.score >= 0.22 && second.score >= 0.19 && margin < 0.085) {
+    status = 'DOUBLE';
+  } else if (first.score >= 0.17 && contrast >= Math.max(0.095, noise * 2.2)
+      && margin >= 0.055 && first.coverage >= 0.09) {
+    selected = first.i;
+    // A secondary trace is called an erasure only when it has enough ink
+    // coverage, not merely a slightly dark pixel score.
+    status = second.score >= 0.145 && ratio >= 0.24 && second.coverage >= 0.07
+      ? 'RESIDUE' : 'MARKED';
+  } else if (first.score >= 0.11 && contrast >= 0.06 && margin >= 0.04
+      && first.coverage >= 0.06) {
+    selected = first.i;
+    status = second.score >= 0.15 && ratio >= 0.28 && second.coverage >= 0.07
+      ? 'RESIDUE' : 'MARKED';
+  } else if (candidate != null) {
+    status = 'UNCERTAIN';
+  }
+
+  return {
+    selected, candidate, status, top: first.score, second: second.score,
+    margin, baseline, contrast, noise, secondRatio: ratio,
+    topMean: first.mean, secondMean: second.mean,
+    topCoverage: first.coverage, secondCoverage: second.coverage,
+    confidence: first.score > 0
+      ? clamp((contrast / Math.max(0.08, first.score)) * (margin / Math.max(0.08, first.score)), 0, 1)
+      : 0
   };
 }
 
@@ -697,13 +1088,26 @@ function scoreSingleGroup(gray, w, h, xs, y, offsets, zone = '', classifier = cl
 // column 3: comma-after-2-digits OR digit; column 4: digit only.
 function decodeShortAnswerColumns(columns) {
   const active = columns.map((col, i) => ({ ...col, index: i }));
-  const occupied = active.map((c, i) => c.token != null || c.candidateToken != null ? i : -1)
+  // Only confirmed tokens (token) define the answer that can be scored.
+  // Candidate tokens are displayed in yellow for review only and MUST NOT
+  // extend the answer, fill a gap, or contribute a digit to the score.
+  const confirmedOccupied = active.map((c, i) => c.token != null ? i : -1)
     .filter(i => i >= 0);
-  const lastSelected = occupied.length ? Math.max(...occupied) : -1;
+  const lastSelected = confirmedOccupied.length ? Math.max(...confirmedOccupied) : -1;
+  const candidateOccupied = active.map((c, i) => c.token != null || c.candidateToken != null ? i : -1)
+    .filter(i => i >= 0);
+  const candidateLastSelected = candidateOccupied.length ? Math.max(...candidateOccupied) : -1;
   const activeColumns = lastSelected >= 0 ? active.slice(0, lastSelected + 1) : [];
-  const hasGap = activeColumns.some(c => c.token == null && c.candidateToken == null);
-  const hasAmbiguous = active.some(c => ['DOUBLE', 'UNCERTAIN'].includes(c.status));
-  const hasResidue = active.some(c => c.status === 'RESIDUE');
+  const hasGap = activeColumns.some(c => c.token == null);
+  // Ambiguous/yellow candidates inside the confirmed answer span prevent
+  // automatic scoring. Candidates after the last confirmed token are
+  // warning-only; they remain visible in yellow but are excluded from score.
+  const hasAmbiguous = activeColumns.some(c => ['DOUBLE', 'UNCERTAIN'].includes(c.status));
+  const hasResidue = activeColumns.some(c => c.status === 'RESIDUE');
+  const warningOnlyColumns = active.map((c, i) =>
+    i > lastSelected && c.token == null && c.candidateToken != null &&
+    ['DOUBLE', 'UNCERTAIN', 'RESIDUE'].includes(c.status) ? i : -1
+  ).filter(i => i >= 0);
   const tokensByColumn = active.map(c => c.token ?? null);
   const candidateTokensByColumn = active.map(c => c.token ?? c.candidateToken ?? null);
 
@@ -734,25 +1138,29 @@ function decodeShortAnswerColumns(columns) {
 
   let answer = '', invalidReason = '', candidateAnswer = '';
   if (hasAmbiguous) {
-    invalidReason = 'có cột chứa lựa chọn chưa rõ hoặc tô nhiều ô; cần xác nhận';
+    invalidReason = 'có cột trong chuỗi đáp án chứa lựa chọn chưa rõ hoặc tô nhiều ô; cần xác nhận';
   } else if (hasGap) {
-    invalidReason = 'có cột bị bỏ trống ở giữa dãy lựa chọn';
+    invalidReason = 'có cột bị bỏ trống ở giữa chuỗi đáp án đã xác nhận';
   } else if (lastSelected >= 0) {
     const tokens = activeColumns.map(c => c.token);
     const checked = validateTokens(tokens);
     if (checked.valid) answer = checked.answer;
     else invalidReason = checked.reason;
+  } else if (candidateLastSelected >= 0) {
+    invalidReason = 'chỉ có ô ứng viên màu vàng, chưa có chữ số được xác nhận để tính điểm';
   }
 
-  if (!answer && lastSelected >= 0) {
-    const candidateTokens = candidateTokensByColumn.slice(0, lastSelected + 1);
+  // Candidate answer is diagnostic only. It can help a teacher inspect an
+  // uncertain column, but it is never copied into `answer` or score inputs.
+  if (!answer && candidateLastSelected >= 0) {
+    const candidateTokens = candidateTokensByColumn.slice(0, candidateLastSelected + 1);
     const candidateChecked = validateTokens(candidateTokens);
     if (candidateChecked.valid) candidateAnswer = candidateChecked.answer + (hasAmbiguous ? '?' : '');
   }
 
   let status = 'EMPTY';
-  if (invalidReason) status = hasAmbiguous ? (active.some(c => c.status === 'DOUBLE') ? 'DOUBLE' : 'UNCERTAIN') : 'UNCERTAIN';
-  else if (hasResidue) status = 'RESIDUE';
+  if (invalidReason) status = hasAmbiguous ? (activeColumns.some(c => c.status === 'DOUBLE') ? 'DOUBLE' : 'UNCERTAIN') : 'UNCERTAIN';
+  else if (hasResidue || warningOnlyColumns.length) status = 'RESIDUE';
   else if (answer) status = 'MARKED';
 
   const digitsByColumn = active.map(c => c.token && /^[0-9]$/.test(c.token) ? c.token : null);
@@ -764,7 +1172,8 @@ function decodeShortAnswerColumns(columns) {
     (c.token === '-' || c.token === ',' ? 'SPECIAL' : c.candidateToken === '-' || c.candidateToken === ',' ? c.status : c.status));
   const commaIndex = tokensByColumn.indexOf(',');
   return {
-    answer, candidateAnswer, status, invalidReason, lastSelected,
+    answer, candidateAnswer, status, invalidReason, lastSelected, candidateLastSelected,
+    warningOnlyColumns, yellowWarningOnly: warningOnlyColumns.length > 0,
     tokensByColumn, candidateTokensByColumn, columnStatuses: active.map(c => c.status),
     digits: digitsByColumn.filter(v => v != null).join(''),
     digitsByColumn, candidateDigitsByColumn, digitStatuses,
@@ -839,52 +1248,72 @@ function analyzeBlur(gray, w, h) {
   return sum2 / Math.max(1, n) - mean * mean;
 }
 
-function qualityForBitmap(bitmap, formType = 'BGD-TVL') {
+function getCameraGeometryResult(bitmap, formType = 'BGD-TVL', selectedCenter = null) {
   const profile = getTemplateProfile(formType);
-  // Keep the camera frame's native pixel order and dimensions. The guide and
-  // marker tests work in the source coordinate system; no forced rotation.
-  const best = chooseOrientation(bitmap, 720, [0], profile);
-  const blur = analyzeBlur(best.gray, best.w, best.h);
-  const pairs = getOuterFiducialPairs(best.markers, profile);
-  const cornerMatches = matchCameraCorners(pairs, best.w, best.h, profile);
-  const matchedCornerCount = cornerMatches.filter(Boolean).length;
-  const topRightMatched = cornerMatches[1] === true;
-  // Both templates require any 3 of the 4 outer corners. BGD-HTK no longer
-  // requires the top-right corner specifically.
-  const enoughCornersMatched = matchedCornerCount >= 3;
-  const markerCount = best.markers.length;
-  const expectedMarkers = profile.outerMarkers.length;
-  const xs = pairs.map(p => p.x), ys = pairs.map(p => p.y);
-  const ratio = xs.length >= 2 && ys.length >= 2
-    ? (Math.max(...xs) - Math.min(...xs)) / Math.max(1, Math.max(...ys) - Math.min(...ys)) : 0;
+  // Camera is kept in the native orientation. Reuse this one grayscale image
+  // and one adaptive component pass for both the fiducial count and sheet search.
+  const frame = makeRotatedData(bitmap, 0, 720);
+  const gray = grayscale(frame.image);
+  const components = findPreselectionComponents(gray, frame.w, frame.h, profile);
+  const candidates = findSheetCandidates(frame.image, profile, gray, components);
+  const rectangleRejectedCount = Number(candidates.rectangleRejectedCount) || 0;
+  const choice = chooseSheetCandidate(candidates, selectedCenter);
+  const selected = choice.selected;
   const minFiducials = profile.cameraMinFiducials || 5;
-  const enoughFiducials = pairs.length >= minFiducials;
-  const ok = enoughFiducials && enoughCornersMatched && best.score > 5
-    && blur > 16 && ratio > 0.48 && ratio < 0.88;
+  const enoughFiducials = !!selected && selected.fiducialCount >= minFiducials;
+  const ratio = selected?.ratio || 0;
+  const geometryOk = !!selected && !choice.ambiguous && !choice.selectedLost
+    && enoughFiducials && selected.score >= 58 && ratio > 0.42 && ratio < 0.98;
+  const leadingScore = candidates[0]?.score || 0;
+  const contenders = candidates.filter(candidate => candidate.score >= leadingScore - 12).slice(0, 8);
   let reason;
-  if (!enoughFiducials) {
-    reason = profile.key === 'BGD-HTK'
-      ? `Chưa nhận đủ mốc vuông lớn của BGD-HTK · ${pairs.length}/${expectedMarkers} mốc (cần ít nhất ${minFiducials})`
-      : `Chưa thấy đủ các ô vuông đen lớn/nhỏ để canh phiếu · ${pairs.length}/${expectedMarkers} mốc ngoài`;
-  } else if (!enoughCornersMatched) {
-    reason = `Đã nhận ${pairs.length}/${expectedMarkers} mốc · hãy canh ít nhất 3/4 góc (hiện ${matchedCornerCount}/4)`;
-  } else if (blur <= 16) {
-    reason = 'Đã nhận mốc và khớp góc nhưng ảnh chưa đủ nét, giữ máy chắc hơn';
-  } else if (best.score <= 5 || ratio <= 0.48 || ratio >= 0.88) {
-    reason = 'Tư thế phiếu chưa khớp mẫu đã chọn; giữ nguyên hướng nguồn và căn trọn phiếu vào khung';
-  } else {
-    reason = `Đã khớp ${matchedCornerCount}/4 góc · ${pairs.length}/${expectedMarkers} mốc · ${profile.label} · sẵn sàng`;
-  }
+  if (choice.ambiguous) reason = `Phát hiện ${contenders.length} phiếu có độ tin cậy gần nhau · chạm vào khung phiếu muốn chấm`;
+  else if (choice.selectedLost) reason = 'Không còn thấy phiếu đã chọn · hãy chạm chọn lại một khung phiếu';
+  else if (!selected && rectangleRejectedCount > 0) reason = 'Đã thấy các ô vuông nhưng 4 góc chưa tạo thành hình chữ nhật phiếu đủ lớn · hãy căn lại phiếu';
+  else if (!selected) reason = 'Chưa nhận diện được phiếu có đủ 4 góc · hãy đặt trọn phiếu vào khung';
+  else if (!enoughFiducials) reason = `Đã thấy đủ 4 góc nhưng chỉ nhận ${selected.fiducialCount}/${profile.outerMarkers.length} mốc · cần ít nhất ${minFiducials} mốc`;
+  else if (!geometryOk) reason = 'Hình học phiếu chưa khớp mẫu · căn thẳng và đặt trọn phiếu vào khung';
+  else reason = `Đã xác nhận đủ 4/4 góc · ${selected.fiducialCount}/${profile.outerMarkers.length} mốc · ${profile.label}`;
+  const previewSharpness = Math.round(analyzeBlur(gray, frame.w, frame.h));
   return {
-    ok, formType: profile.key, formLabel: profile.label,
-    markerCount, fiducialCount: pairs.length, expectedFiducials: expectedMarkers,
-    minimumFiducials: minFiducials, sharpness: Math.round(blur), orientation: 0,
-    cornerMatches, matchedCornerCount, enoughCornersMatched, topRightMatched,
-    stabilityPoints: profile.key === 'BGD-HTK'
-      ? pairs.map(p => ({ index: p.index, x: p.x, y: p.y })).sort((a, b) => a.index - b.index)
-      : null,
-    ratio: Number(ratio.toFixed(3)), reason
+    ok: geometryOk, geometryOk, ambiguous: choice.ambiguous, selectedLost: !!choice.selectedLost,
+    candidates: contenders.map((candidate, index) => ({ index, corners: candidate.corners,
+      cornerBoxes: candidate.cornerBoxes, center: candidate.center,
+      score: candidate.score, fiducialCount: candidate.fiducialCount })),
+    selectedCandidate: selected ? { corners: selected.corners, cornerBoxes: selected.cornerBoxes,
+      center: selected.center, score: selected.score, rectangularityScore: selected.rectangularityScore, areaRatio: selected.areaRatio, fiducialCount: selected.fiducialCount } : null,
+    formType: profile.key, formLabel: profile.label, markerCount: components.length,
+    rectangleRejectedCount,
+    fiducialCount: selected?.fiducialCount || (candidates[0]?.fiducialCount || 0),
+    expectedFiducials: profile.outerMarkers.length, minimumFiducials: minFiducials,
+    orientation: 0, cornerMatches: selected ? [true, true, true, true] : [false, false, false, false],
+    matchedCornerCount: selected ? 4 : 0, enoughCornersMatched: !!selected,
+    stabilityPoints: selected?.stabilityPoints || null, ratio: Number(ratio.toFixed(3)),
+    frameWidth: frame.w, frameHeight: frame.h, sharpness: previewSharpness,
+    previewSharpness, reason
   };
+}
+
+function qualityForBitmap(bitmap, formType = 'BGD-TVL', selectedCenter = null) {
+  // Preview sharpness is informational only. Autofocus can produce a soft
+  // preview frame for one sampling instant; geometry tracking must continue.
+  return getCameraGeometryResult(bitmap, formType, selectedCenter);
+}
+
+function captureQualityForBitmap(bitmap, formType = 'BGD-TVL', selectedCenter = null) {
+  // This runs on a fresh bitmap copied from the native-resolution capture,
+  // never on the live-preview bitmap. Geometry and sharpness are rechecked
+  // immediately before the unchanged scan/scoring pipeline receives the image.
+  const geometry = getCameraGeometryResult(bitmap, formType, selectedCenter);
+  const blur = Number(geometry.sharpness) || 0;
+  const sharpnessThreshold = 16;
+  const sharpnessOk = blur > sharpnessThreshold;
+  const ok = !!geometry.geometryOk && sharpnessOk;
+  let reason = geometry.reason;
+  if (geometry.geometryOk && !sharpnessOk) reason = `Đã nhận đúng 4 góc nhưng ảnh chụp chưa đủ nét (${Math.round(blur)}/${sharpnessThreshold}). Giữ máy chắc để camera lấy nét lại.`;
+  else if (ok) reason = `Ảnh chụp đạt chất lượng · độ nét ${Math.round(blur)} · đủ 4/4 góc`;
+  return { ...geometry, ok, geometryOk: geometry.geometryOk, sharpness: Math.round(blur),
+    sharpnessOk, sharpnessThreshold, reason };
 }
 
 function addWarning(warnings, message) {
@@ -903,7 +1332,7 @@ function normalizeActiveCounts(input = {}) {
   };
 }
 
-async function scanBitmap(bitmap, preferredOrientation = null, requestedCounts = null, requestedAnswerKeys = null, formType = 'BGD-TVL') {
+async function scanBitmap(bitmap, preferredOrientation = null, requestedCounts = null, requestedAnswerKeys = null, formType = 'BGD-TVL', selectedCandidate = null, readSbd = true) {
   const profile = getTemplateProfile(formType);
   const activeCounts = normalizeActiveCounts(requestedCounts || {});
   // A camera capture explicitly passes 0 and is never rotated. Uploaded image
@@ -916,14 +1345,42 @@ async function scanBitmap(bitmap, preferredOrientation = null, requestedCounts =
       : [0, 90, 180, 270];
   const best = chooseOrientation(bitmap, 1400, angles, profile);
   const warnings = [];
-  const fiducials = getOuterFiducialPairs(best.markers, profile);
   const minimumFiducials = profile.cameraMinFiducials || 5;
-  if (fiducials.length < minimumFiducials || best.score < 1) {
-    addWarning(warnings, `Chỉ nhận diện được ${fiducials.length}/${profile.outerMarkers.length} mốc định vị ngoài; cần chụp lại hoặc rà soát thủ công.`);
+  const candidateSet = findSheetCandidates(best.image, profile);
+  let choice;
+  if (selectedCandidate?.corners?.length === 4) {
+    const normalizedCorners = selectedCandidate.corners.map(p => ({ x: Number(p.x), y: Number(p.y) }));
+    const selectedCenter = {
+      x: normalizedCorners.reduce((sum, p) => sum + p.x, 0) / 4,
+      y: normalizedCorners.reduce((sum, p) => sum + p.y, 0) / 4,
+      corners: normalizedCorners
+    };
+    choice = chooseSheetCandidate(candidateSet, selectedCenter);
+  } else {
+    choice = chooseSheetCandidate(candidateSet, null);
+  }
+  if (choice.ambiguous) {
+    addWarning(warnings, `Ảnh có ${candidateSet.length} phiếu ứng viên với độ tin cậy gần nhau. Hãy chọn một phiếu trên màn hình camera hoặc chụp riêng từng phiếu.`);
+    return { valid: false, warnings, markerCount: best.markers.length, fiducialCount: 0, orientation: best.angle, answers: null, overlayBlob: null, warpedBlob: null };
+  }
+  if (choice.selectedLost) {
+    addWarning(warnings, 'Phiếu đã chọn không còn khớp với ảnh chụp cuối cùng. Vui lòng căn lại phiếu và chụp lại.');
+    return { valid: false, warnings, markerCount: best.markers.length, fiducialCount: 0, orientation: best.angle, answers: null, overlayBlob: null, warpedBlob: null };
+  }
+  if (!choice.selected) {
+    addWarning(warnings, 'Không tìm được một phiếu có đủ 4 góc và các mốc định vị cần thiết. Không chấm để tránh ghép nhầm góc từ nhiều phiếu.');
+    return { valid: false, warnings, markerCount: best.markers.length, fiducialCount: 0, orientation: best.angle, answers: null, overlayBlob: null, warpedBlob: null };
+  }
+  const fiducials = choice.selected.pairs;
+  if (fiducials.length < minimumFiducials) {
+    addWarning(warnings, `Chỉ nhận diện được ${fiducials.length}/${profile.outerMarkers.length} mốc định vị ngoài; cần ít nhất ${minimumFiducials}.`);
     return { valid: false, warnings, markerCount: best.markers.length, fiducialCount: fiducials.length, orientation: best.angle, answers: null, overlayBlob: null, warpedBlob: null };
   }
   const cornerHits = new Set(fiducials.filter(p => p.corner != null).map(p => p.corner));
-  if (cornerHits.size < 4) addWarning(warnings, `Thiếu ${4 - cornerHits.size} mốc góc ngoài; đã dùng ${fiducials.length} mốc định vị còn lại để hiệu chỉnh.`);
+  if (cornerHits.size !== 4) {
+    addWarning(warnings, `Phiếu chưa thấy đủ 4/4 góc (hiện ${cornerHits.size}/4). Không chấm để tránh ghép nhầm góc từ nhiều phiếu.`);
+    return { valid: false, warnings, markerCount: best.markers.length, fiducialCount: fiducials.length, orientation: best.angle, answers: null, overlayBlob: null, warpedBlob: null };
+  }
   let warped;
   try { warped = warpToTemplate(best.image, fiducials, profile); }
   catch (err) {
@@ -943,16 +1400,25 @@ async function scanBitmap(bitmap, preferredOrientation = null, requestedCounts =
   // the identity grids to refine per-row SBD/code bubble centers. BGD-TVL
   // continues through the original, unchanged coordinate path.
   const identityGuides = detectHTKIdentityTicks(gray, w, h, profile);
-  const identityRowAdjustments = profile.key === 'BGD-HTK' ? identityGuides.rowAdjustments : null;
-  if (profile.key === 'BGD-HTK' && !identityRowAdjustments) {
+  const htkProfile = isHTKProfile(profile);
+  const identityRowAdjustments = htkProfile ? identityGuides.rowAdjustments : null;
+  if (htkProfile && !identityRowAdjustments) {
     addWarning(warnings, `Chỉ nhận diện được ${identityGuides.detected}/${identityGuides.total} vạch căn SBD/mã đề; vùng số đang dùng tọa độ chuẩn, cần kiểm tra kỹ SBD và mã đề.`);
   }
-  const sbdDigits = readDigitColumns(gray, w, h, profile.idX, profile.idY, offsets, 'id', classifyChoice, profile, identityRowAdjustments);
-  const codeDigits = readDigitColumns(gray, w, h, profile.codeX, profile.idY, offsets, 'id', classifyChoice, profile, identityRowAdjustments);
-  const sbd = sbdDigits.map(d => d.value == null ? '?' : d.value).join('');
+  // When SBD scanning is disabled, skip only the SBD grid. Exam-code reading
+  // remains mandatory and all answer-area recognition follows the same path.
+  const identityClassifier = profile.identityReadMode === 'blank-bubble-grid'
+    ? classifyHTKNewIdentityColumn : classifyChoice;
+  const sbdDigits = readSbd
+    ? readDigitColumns(gray, w, h, profile.idX, profile.idY, offsets, 'id', identityClassifier, profile, identityRowAdjustments)
+    : [];
+  const codeDigits = readDigitColumns(gray, w, h, profile.codeX, profile.idY, offsets, 'id', identityClassifier, profile, identityRowAdjustments);
+  const sbd = readSbd ? sbdDigits.map(d => d.value == null ? '?' : d.value).join('') : '';
   const examCode = codeDigits.map(d => d.value == null ? '?' : d.value).join('');
-  if (!/^[0-9]{8}$/.test(sbd) || sbdDigits.some(d => ['DOUBLE', 'UNCERTAIN'].includes(d.status))) addWarning(warnings, 'Số báo danh chưa đủ 8 số, có ô chưa đọc rõ hoặc tô nhiều đáp án.');
+  if (readSbd && (!/^[0-9]{8}$/.test(sbd) || sbdDigits.some(d => ['DOUBLE', 'UNCERTAIN'].includes(d.status)))) addWarning(warnings, 'Số báo danh chưa đủ 8 số, có ô chưa đọc rõ hoặc tô nhiều đáp án.');
   if (!/^[0-9]{4}$/.test(examCode) || codeDigits.some(d => ['DOUBLE', 'UNCERTAIN'].includes(d.status))) addWarning(warnings, 'Mã đề chưa đủ 4 số, có ô chưa đọc rõ hoặc tô nhiều đáp án.');
+  if (readSbd && sbdDigits.some(d => d.status === 'RESIDUE')) addWarning(warnings, 'SBD có cột còn dấu vết tẩy; chữ số đậm nhất đã được chọn, cần kiểm tra lại.');
+  if (codeDigits.some(d => d.status === 'RESIDUE')) addWarning(warnings, 'Mã đề có cột còn dấu vết tẩy; chữ số đậm nhất đã được chọn, cần kiểm tra lại.');
 
   const p1 = [], p1Status = [];
   for (let q = 0; q < 40; q++) {
@@ -986,7 +1452,12 @@ async function scanBitmap(bitmap, preferredOrientation = null, requestedCounts =
     p3.push(decoded.answer);
     p3Status.push(decoded.status);
     p3Meta.push(decoded);
-    if (decoded.status === 'RESIDUE') addWarning(warnings, `Phần III câu ${q + 1}: có dấu vết tẩy, cần rà soát.`);
+    if (decoded.status === 'RESIDUE') {
+      if (decoded.warningOnlyColumns?.length) {
+        const columnsText = decoded.warningOnlyColumns.map(i => i + 1).join(', ');
+        addWarning(warnings, `Phần III câu ${q + 1}: có ô ứng viên màu vàng ở cột ${columnsText}; chỉ để cảnh báo, không tham gia ghép đáp án hoặc tính điểm.`);
+      } else addWarning(warnings, `Phần III câu ${q + 1}: có dấu vết tẩy ở cột đã xác nhận, cần rà soát.`);
+    }
     if (decoded.status === 'DOUBLE' || decoded.status === 'UNCERTAIN') {
       addWarning(warnings, `Phần III câu ${q + 1}: ${decoded.invalidReason || 'cần xác nhận đáp án ngắn.'}`);
     }
@@ -994,7 +1465,7 @@ async function scanBitmap(bitmap, preferredOrientation = null, requestedCounts =
 
   const answers = { sbd, examCode, p1, p1Status, p2, p2Status, p3, p3Status, p3Meta,
     idStates: { sbd: sbdDigits.map(d => d.status), code: codeDigits.map(d => d.status) },
-    diagnostics: { markerCount: best.markers.length, outerFiducials: fiducials.length, localAnchors: offsets.length, localAnchorGroups: groupCounts, identityGuideBars: identityGuides.detected, identityGuideBarsExpected: identityGuides.total, identityGridRefined: !!identityRowAdjustments, identityRowAdjustments: identityRowAdjustments || null, activeCounts, orientation: best.angle, sharpness: Math.round(analyzeBlur(gray, w, h)) } };
+    diagnostics: { markerCount: best.markers.length, outerFiducials: fiducials.length, localAnchors: offsets.length, localAnchorGroups: groupCounts, identityGuideBars: identityGuides.detected, identityGuideBarsExpected: identityGuides.total, identityGridRefined: !!identityRowAdjustments, identityRowAdjustments: identityRowAdjustments || null, identityReadMode: profile.identityReadMode || 'legacy-printed-digit', identitySbdColumns: sbdDigits.map(d => ({ value: d.value, status: d.status, top: d.top, second: d.second, margin: d.margin, baseline: d.baseline, contrast: d.contrast, confidence: d.confidence })), identityCodeColumns: codeDigits.map(d => ({ value: d.value, status: d.status, top: d.top, second: d.second, margin: d.margin, baseline: d.baseline, contrast: d.contrast, confidence: d.confidence })), activeCounts, orientation: best.angle, sharpness: Math.round(analyzeBlur(gray, w, h)) } };
   const expectedKey = requestedAnswerKeys && requestedAnswerKeys[examCode] ? requestedAnswerKeys[examCode] : null;
 
   const canvas = new OffscreenCanvas(w, h);
@@ -1031,10 +1502,12 @@ async function scanBitmap(bitmap, preferredOrientation = null, requestedCounts =
     ctx.strokeRect(ax - 4.5, ay - 4.5, 9, 9);
   }
   ctx.restore();
-  for (let col = 0; col < sbdDigits.length; col++) {
-    for (let digit = 0; digit < 10; digit++) {
-      const selected = sbdDigits[col].status === 'MARKED' && sbdDigits[col].value === String(digit);
-      drawBubble(profile.idX[col], profile.idY[digit], selected ? '#16834a' : colorFor(sbdDigits[col].status), 7.5);
+  if (readSbd) {
+    for (let col = 0; col < sbdDigits.length; col++) {
+      for (let digit = 0; digit < 10; digit++) {
+        const selected = sbdDigits[col].status === 'MARKED' && sbdDigits[col].value === String(digit);
+        drawBubble(profile.idX[col], profile.idY[digit], selected ? '#16834a' : colorFor(sbdDigits[col].status), 7.5);
+      }
     }
   }
   for (let col = 0; col < codeDigits.length; col++) {
@@ -1102,15 +1575,19 @@ async function scanBitmap(bitmap, preferredOrientation = null, requestedCounts =
 }
 
 self.onmessage = async (event) => {
-  const { id, type, bitmap, orientation, activeCounts, answerKeys, formType } = event.data || {};
+  const { id, type, bitmap, orientation, activeCounts, answerKeys, formType, selectedCandidate, selectedCenter, readSbd = true } = event.data || {};
   try {
     if (!bitmap) throw new Error('Thiếu dữ liệu ảnh');
     if (type === 'quality') {
-      const result = qualityForBitmap(bitmap, formType);
+      const result = qualityForBitmap(bitmap, formType, selectedCenter);
+      bitmap.close?.();
+      self.postMessage({ id, type, result });
+    } else if (type === 'captureQuality') {
+      const result = captureQualityForBitmap(bitmap, formType, selectedCenter);
       bitmap.close?.();
       self.postMessage({ id, type, result });
     } else if (type === 'scan') {
-      const result = await scanBitmap(bitmap, orientation, activeCounts, answerKeys, formType);
+      const result = await scanBitmap(bitmap, orientation, activeCounts, answerKeys, formType, selectedCandidate, readSbd !== false);
       bitmap.close?.();
       self.postMessage({ id, type, result });
     } else {
@@ -1124,4 +1601,4 @@ self.onmessage = async (event) => {
 };
 
 // Pure helpers are exposed for deterministic automated tests only.
-self.__OMR_TEST__ = { readShortAnswer, decodeShortAnswerColumns, p3ColumnOverlayMode, p3BubbleOverlayColor, normalizeActiveCounts, classifyDigitColumn, detectHTKIdentityTicks, readDigitColumns, classifyChoice, getTemplateProfile };
+self.__OMR_TEST__ = { readShortAnswer, decodeShortAnswerColumns, p3ColumnOverlayMode, p3BubbleOverlayColor, normalizeActiveCounts, classifyDigitColumn, classifyHTKNewIdentityColumn, detectHTKIdentityTicks, readDigitColumns, classifyChoice, getTemplateProfile, findSheetCandidates, buildPairsFromCorners, chooseSheetCandidate, buildAdaptiveThresholdMap, findPreselectionComponents, getCameraGeometryResult, captureQualityForBitmap };

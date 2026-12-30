@@ -14,7 +14,9 @@ const PRESETS = {
   'Ngoại ngữ': { p1: 40, p2: 0, p3: 0, p1Point: 0.25, p2Point: 1, p3Point: 0.25, minutes: 50 }
 };
 const STORE_KEY = 'omr_teacher_app_v1';
-const FORM_TYPES = { 'BGD-TVL': 'Phiếu BGD-TVL', 'BGD-HTK': 'Phiếu BGD-HTK' };
+const SCAN_SBD_PREF_KEY = 'cham_tn_scan_sbd_required_v1';
+const FORM_TYPES = { 'BGD-HTK': 'Phiếu BGD-HTK (mẫu cũ)', 'BGD-HTK-NEW': 'Phiếu BGD-HTK (mẫu mới)', 'BGD-TVL': 'Phiếu BGD-TVL' };
+const isHTKFormType = value => String(value || '').startsWith('BGD-HTK');
 const DB_NAME = 'omr_teacher_images_v1';
 const DB_STORE = 'images';
 const $ = (id) => document.getElementById(id);
@@ -27,13 +29,60 @@ const normalizeCode = (v) => {
 };
 const defaultConfig = () => ({ subject: 'Toán', ...clone(PRESETS['Toán']), custom: false });
 const emptyKey = () => ({ p1: Array(40).fill(''), p2: Array.from({ length: 8 }, () => Array(4).fill('')), p3: Array(6).fill('') });
+const emptyCodeExceptions = () => ({ p1: {}, p2: {}, p3: {} });
+
+function normalizeCodeExceptions(raw) {
+  const out = emptyCodeExceptions();
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [q, item] of Object.entries(raw.p1 || {})) {
+    const index = Number(q);
+    if (!Number.isInteger(index) || index < 0 || index >= 40 || !item || typeof item !== 'object') continue;
+    if (item.mode === 'full') out.p1[index] = { mode: 'full' };
+    else if (item.mode === 'multi') {
+      const accepted = [...new Set((Array.isArray(item.accepted) ? item.accepted : []).map(v => String(v).trim().toUpperCase()).filter(v => ['A','B','C','D'].includes(v)))];
+      if (accepted.length) out.p1[index] = { mode: 'multi', accepted };
+    }
+  }
+  for (const [q, item] of Object.entries(raw.p2 || {})) {
+    const index = Number(q);
+    if (!Number.isInteger(index) || index < 0 || index >= 8 || !item || typeof item !== 'object') continue;
+    if (item.mode === 'full') out.p2[index] = { mode: 'full' };
+    else {
+      const alwaysCorrectItems = [...new Set((Array.isArray(item.alwaysCorrectItems) ? item.alwaysCorrectItems : []).map(Number).filter(v => Number.isInteger(v) && v >= 0 && v < 4))];
+      if (alwaysCorrectItems.length) out.p2[index] = { mode: 'items', alwaysCorrectItems };
+    }
+  }
+  for (const [q, item] of Object.entries(raw.p3 || {})) {
+    const index = Number(q);
+    if (Number.isInteger(index) && index >= 0 && index < 6 && item?.mode === 'full') out.p3[index] = { mode: 'full' };
+  }
+  return out;
+}
+
+function normalizeSessionExceptions(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [code, value] of Object.entries(raw)) {
+    const normalized = normalizeCode(code);
+    if (/^\d{4}$/.test(normalized)) {
+      const clean = normalizeCodeExceptions(value);
+      if (Object.keys(clean.p1).length || Object.keys(clean.p2).length || Object.keys(clean.p3).length) out[normalized] = clean;
+    }
+  }
+  return out;
+}
 
 let config = defaultConfig();
 let answerKeys = { '0001': emptyKey() };
+let scoringExceptions = {};
+let exceptionTab = 'p1';
+let exceptionPanelOpen = false;
 let rosterSbd = [];
+let rosterEntries = []; // {stt, sbd, name, className, room, score, note}
 let scanContext = { room: '', className: '', mode: 'room' };
-let activeFormType = 'BGD-TVL';
+let activeFormType = 'BGD-HTK';
 let scanGroupMode = 'room';
+let savedScanGroupsBySession = {}; // { [sessionId]: { room: string[], class: string[] } }
 let activeCode = '0001';
 let keyTab = 'p1';
 let records = [];
@@ -55,14 +104,29 @@ let audioCtx = null;
 let toastTimer = null;
 let resultImageObjectUrl = null;
 let lastScanRecordId = null;
+let lastCameraIdentityRejected = false;
 let cameraResultTimer = null;
-// BGD-HTK uses a single consecutive-frame motion comparison. No 2-second
-// hold timer and no 3-check counter. BGD-TVL keeps its original capture path.
-const HTK_MOTION_THRESHOLD_PX = 2.4;
-let htkPreviousStabilityPoints = null;
-let htkCandidateSince = 0;
-let htkStableReady = false;
-let htkRemovalWarnAt = 0;
+let manualAnswerDraftSnapshot = null;
+let manualAnswerDraftActive = false;
+let sessionDetailsOpenId = null;
+// Shared stability gate: inspect 3 consecutive camera samples, accept at least
+// 2 valid detections spanning 800 ms. A 400 ms sampling interval gives the
+// 3-sample window enough time while remaining responsive on mobile devices.
+const CAMERA_STABILITY_WINDOW = 3;
+const CAMERA_STABILITY_MIN_VALID = 2;
+const CAMERA_STABILITY_MIN_AGE_MS = 800;
+const CAMERA_STABILITY_MOTION_PX = 4.2;
+const CAMERA_QUALITY_INTERVAL_MS = 400;
+const CAMERA_POST_SCAN_COOLDOWN_MS = 5000;
+let cameraStabilitySamples = [];
+let cameraStableReady = false;
+let autoCaptureBlockedUntil = 0;
+// After a completed scan, only a fixed 5-second cooldown is applied. There is
+// deliberately no tracking of the previous sheet or wait-for-removal gate.
+let cameraPostScanReadyAt = 0;
+let cameraCandidates = [];
+let selectedCameraCandidateCenter = null;
+let latestCameraCandidate = null;
 
 function makeSessionId() {
   return `SES-${Date.now()}-${Math.floor(Math.random() * 9000 + 1000)}`;
@@ -75,7 +139,7 @@ function getActiveSession() {
 function getActiveFormType() {
   const session = getActiveSession();
   const value = session?.formType || activeFormType;
-  return Object.prototype.hasOwnProperty.call(FORM_TYPES, value) ? value : 'BGD-TVL';
+  return Object.prototype.hasOwnProperty.call(FORM_TYPES, value) ? value : 'BGD-HTK';
 }
 
 function getRecordSession(record) {
@@ -110,7 +174,9 @@ function normalizeSessionObject(session) {
     id: session.id || makeSessionId(), name: session.name || `Phiên ${subject}`,
     subject, formType, config: cfg,
     answerKeys: session.answerKeys && Object.keys(session.answerKeys).length ? session.answerKeys : { '0001': emptyKey() },
+    scoringExceptions: normalizeSessionExceptions(session.scoringExceptions),
     rosterSbd: Array.isArray(session.rosterSbd) ? session.rosterSbd : [],
+    rosterEntries: normalizeRosterEntries(session.rosterEntries || session.rosterSbd || []),
     activeCode: session.activeCode || '0001', createdAt: session.createdAt || new Date().toISOString()
   };
 }
@@ -122,7 +188,9 @@ function persistActiveSession() {
   session.formType = activeFormType;
   session.config = clone(config);
   session.answerKeys = clone(answerKeys);
+  session.scoringExceptions = clone(scoringExceptions);
   session.rosterSbd = [...rosterSbd];
+  session.rosterEntries = clone(rosterEntries);
   session.activeCode = activeCode;
 }
 
@@ -131,9 +199,123 @@ function applySession(session) {
   activeFormType = Object.prototype.hasOwnProperty.call(FORM_TYPES, session.formType) ? session.formType : 'BGD-TVL';
   config = clone(session.config || defaultConfig());
   answerKeys = clone(session.answerKeys || { '0001': emptyKey() });
-  rosterSbd = Array.isArray(session.rosterSbd) ? [...session.rosterSbd] : [];
+  scoringExceptions = normalizeSessionExceptions(session.scoringExceptions);
+  rosterEntries = normalizeRosterEntries(session.rosterEntries || session.rosterSbd || []);
+  rosterSbd = rosterEntries.map(x => x.sbd).filter(Boolean);
   activeCode = answerKeys[session.activeCode] ? session.activeCode : Object.keys(answerKeys)[0] || '0001';
   if (!Object.keys(answerKeys).length) answerKeys = { '0001': emptyKey() };
+}
+
+function normalizeSavedScanGroups(raw) {
+  const output = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return output;
+  for (const [sessionId, groups] of Object.entries(raw)) {
+    if (!sessionId || !groups || typeof groups !== 'object') continue;
+    const normalized = { room: [], class: [] };
+    for (const mode of ['room', 'class']) {
+      const source = Array.isArray(groups[mode]) ? groups[mode] : [];
+      const seen = new Set();
+      for (const item of source) {
+        const value = String(item ?? '').trim().slice(0, 40);
+        const key = normalizeText(value);
+        if (!value || !key || seen.has(key)) continue;
+        seen.add(key);
+        normalized[mode].push(value);
+        if (normalized[mode].length >= 100) break;
+      }
+    }
+    output[sessionId] = normalized;
+  }
+  return output;
+}
+
+function getActiveSessionSavedGroups() {
+  if (!activeSessionId) return { room: [], class: [] };
+  if (!savedScanGroupsBySession[activeSessionId]) savedScanGroupsBySession[activeSessionId] = { room: [], class: [] };
+  return savedScanGroupsBySession[activeSessionId];
+}
+
+function restoreLastSavedScanGroupForActiveSession() {
+  const mode = scanGroupMode === 'class' ? 'class' : 'room';
+  const value = getActiveSessionSavedGroups()[mode]?.[0] || '';
+  $('scanGroupValue').value = value;
+  scanContext = { room: '', className: '', mode };
+  if (mode === 'room') scanContext.room = value;
+  else scanContext.className = value;
+  $('scanRoom').value = scanContext.room;
+  $('scanClass').value = scanContext.className;
+  renderSavedScanGroups(value);
+  updateScanGroupDisplay();
+}
+
+function renderSavedScanGroups(preferValue = '') {
+  const select = $('scanGroupSavedSelect');
+  if (!select) return;
+  const mode = scanGroupMode === 'class' ? 'class' : 'room';
+  const title = mode === 'room' ? 'Phòng đã nhập' : 'Lớp đã nhập';
+  const placeholder = mode === 'room' ? 'Chọn phòng đã nhập' : 'Chọn lớp đã nhập';
+  const label = $('scanGroupSavedLabel');
+  if (label && label.childNodes.length) label.childNodes[0].textContent = title + '\n                ';
+  const list = getActiveSessionSavedGroups()[mode] || [];
+  select.innerHTML = `<option value="">${placeholder}</option>` + list.map(value =>
+    `<option value="${encodeURIComponent(value)}">${escapeHtml(value)}</option>`
+  ).join('');
+  const target = String(preferValue || $('scanGroupValue')?.value || '').trim();
+  const matched = list.find(value => normalizeText(value) === normalizeText(target));
+  select.value = matched ? encodeURIComponent(matched) : '';
+  const del = $('deleteScanGroupSavedBtn');
+  if (del) {
+    del.disabled = !matched;
+    del.title = mode === 'room' ? 'Xóa phòng đã chọn khỏi danh sách gợi ý' : 'Xóa lớp đã chọn khỏi danh sách gợi ý';
+    del.setAttribute('aria-label', mode === 'room' ? 'Xóa phòng đã lưu' : 'Xóa lớp đã lưu');
+  }
+}
+
+function rememberScanGroupValue(mode = scanGroupMode) {
+  const value = String($('scanGroupValue')?.value || '').trim().slice(0, 40);
+  if (!value || !activeSessionId) return false;
+  const normalizedMode = mode === 'class' ? 'class' : 'room';
+  const bucket = getActiveSessionSavedGroups()[normalizedMode];
+  const existing = bucket.find(item => normalizeText(item) === normalizeText(value));
+  if (existing) {
+    renderSavedScanGroups(existing);
+    return false;
+  }
+  bucket.unshift(value);
+  if (bucket.length > 100) bucket.length = 100;
+  if (normalizedMode === scanGroupMode) renderSavedScanGroups(value);
+  saveState();
+  return true;
+}
+
+function deleteSelectedSavedScanGroup() {
+  const select = $('scanGroupSavedSelect');
+  const selectedValue = String(select?.value || '');
+  if (!selectedValue) return;
+  let value = '';
+  try { value = decodeURIComponent(selectedValue); } catch (_) { value = selectedValue; }
+  const mode = scanGroupMode === 'class' ? 'class' : 'room';
+  const bucket = getActiveSessionSavedGroups()[mode];
+  const index = bucket.findIndex(item => normalizeText(item) === normalizeText(value));
+  if (index < 0) return;
+  bucket.splice(index, 1);
+  if (normalizeText($('scanGroupValue')?.value || '') === normalizeText(value)) {
+    $('scanGroupValue').value = '';
+    updateScanGroupValue();
+  }
+  renderSavedScanGroups();
+  saveState();
+  toast(`Đã xóa ${mode === 'room' ? 'phòng' : 'lớp'} “${value}” khỏi danh sách gợi ý. Phiếu đã chấm không bị xóa.`);
+}
+
+function selectSavedScanGroup() {
+  const selectedValue = String($('scanGroupSavedSelect')?.value || '');
+  if (!selectedValue) { renderSavedScanGroups(); return; }
+  let value = '';
+  try { value = decodeURIComponent(selectedValue); } catch (_) { value = selectedValue; }
+  $('scanGroupValue').value = value;
+  updateScanGroupValue();
+  renderSavedScanGroups(value);
 }
 
 function loadState() {
@@ -146,6 +328,7 @@ function loadState() {
       return;
     }
     const saved = JSON.parse(raw);
+    savedScanGroupsBySession = normalizeSavedScanGroups(saved.savedScanGroupsBySession);
     records = Array.isArray(saved.records) ? saved.records : [];
     if (Array.isArray(saved.sessions) && saved.sessions.length) {
       sessions = saved.sessions.map(normalizeSessionObject);
@@ -163,14 +346,15 @@ function loadState() {
         config.custom = subject === 'Môn khác' || !!config.custom;
       }
       if (saved.answerKeys && typeof saved.answerKeys === 'object') answerKeys = saved.answerKeys;
-      rosterSbd = Array.isArray(saved.rosterSbd) ? saved.rosterSbd.filter(x => /^[0-9]{8}$/.test(String(x))) : [];
+      rosterEntries = normalizeRosterEntries(saved.rosterEntries || saved.rosterSbd || []);
+      rosterSbd = rosterEntries.map(x => x.sbd).filter(Boolean);
       if (saved.scanContext && typeof saved.scanContext === 'object') scanContext = {
         room: String(saved.scanContext.room || ''), className: String(saved.scanContext.className || ''), mode: saved.scanContext.mode === 'class' ? 'class' : (saved.scanContext.mode === 'room' ? 'room' : (saved.scanContext.className ? 'class' : 'room'))
       };
       if (!Object.keys(answerKeys).length) answerKeys = { '0001': emptyKey() };
       activeCode = answerKeys[saved.activeCode] ? saved.activeCode : Object.keys(answerKeys)[0];
       activeSessionId = makeSessionId();
-      sessions = [normalizeSessionObject({ id: activeSessionId, name: 'Phiên làm việc cũ', subject: config.subject, config, answerKeys, rosterSbd, activeCode })];
+      sessions = [normalizeSessionObject({ id: activeSessionId, name: 'Phiên làm việc cũ', subject: config.subject, config, answerKeys, rosterSbd, rosterEntries, activeCode })];
       records = records.map(r => ({ ...r, sessionId: activeSessionId, subject: r.subject || config.subject, formType: r.formType || 'BGD-TVL' }));
     }
     if (saved.scanContext && typeof saved.scanContext === 'object') scanContext = {
@@ -187,11 +371,12 @@ function loadState() {
 }
 
 function saveState() {
+  if (manualAnswerDraftActive) return; // Manual-answer modal is transactional until the user presses Save.
   try {
     persistActiveSession();
     localStorage.setItem(STORE_KEY, JSON.stringify({
-      config, answerKeys, rosterSbd, scanContext, activeCode, records,
-      sessions, activeSessionId
+      config, answerKeys, rosterSbd, rosterEntries, scanContext, activeCode, records,
+      sessions, activeSessionId, savedScanGroupsBySession
     }));
   } catch (err) {
     console.warn('Không thể lưu đầy đủ vào localStorage:', err);
@@ -199,12 +384,36 @@ function saveState() {
   }
 }
 
+function updateScanGroupDisplay() {
+  const mode = scanContext?.mode === 'class' ? 'class' : (scanGroupMode === 'class' ? 'class' : 'room');
+  const value = mode === 'class'
+    ? String(scanContext?.className || $('scanGroupValue')?.value || '').trim()
+    : String(scanContext?.room || $('scanGroupValue')?.value || '').trim();
+  const label = $('scanGroupDisplayLabel');
+  const display = $('scanGroupDisplayValue');
+  if (label) label.textContent = mode === 'class' ? 'LỚP ĐANG CHẤM' : 'PHÒNG ĐANG CHẤM';
+  if (display) {
+    display.textContent = value || (mode === 'class' ? 'Chưa chọn lớp' : 'Chưa chọn phòng');
+    display.title = value;
+  }
+}
+
+function setScanGroupControlsLocked(locked) {
+  ['scanGroupMode', 'scanGroupValue', 'scanGroupSavedSelect', 'deleteScanGroupSavedBtn'].forEach(id => {
+    const control = $(id);
+    if (control) control.disabled = !!locked;
+  });
+  if (!locked) renderSavedScanGroups();
+}
+
 function renderSessionSelect() {
   const select = $('sessionSelect');
   if (!select) return;
-  select.innerHTML = sessions.map(s => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)} · ${escapeHtml(s.subject)} · ${escapeHtml(FORM_TYPES[s.formType || 'BGD-TVL'])}</option>`).join('');
+  select.innerHTML = sessions.map(s => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)}</option>`).join('');
   select.value = activeSessionId;
   const activeSession = getActiveSession();
+  const answerNote = $('answerSessionNote');
+  if (answerNote) answerNote.textContent = `Đáp án được lưu riêng theo phiên: ${activeSession?.name || 'chưa chọn'}.`;
   // Keep the session's stored template as the single source of truth.
   activeFormType = Object.prototype.hasOwnProperty.call(FORM_TYPES, activeSession?.formType)
     ? activeSession.formType : 'BGD-TVL';
@@ -221,77 +430,290 @@ function renderSessionSelect() {
   if (scanSessionName) { scanSessionName.textContent = sessionNameText; scanSessionName.title = sessionNameText; }
   if (scanSubjectName) { scanSubjectName.textContent = subjectText; scanSubjectName.title = subjectText; }
   if (scanTemplateName) { scanTemplateName.textContent = FORM_TYPES[activeFormType] || FORM_TYPES['BGD-TVL']; scanTemplateName.title = scanTemplateName.textContent; }
+  renderSavedScanGroups();
+  updateScanGroupDisplay();
+}
+
+function getGuideCornerContainment(candidate) {
+  const boxes = candidate?.cornerBoxes;
+  const stage = $('cameraStage');
+  const video = $('cameraVideo');
+  const guides = [...document.querySelectorAll('.guide-corner')];
+  const empty = { count: 0, matches: [false, false, false, false] };
+  if (!Array.isArray(boxes) || boxes.length !== 4 || !stage || !video
+      || !video.videoWidth || !video.videoHeight || guides.length !== 4) return empty;
+
+  // The guide rectangles are positioned over the live preview. Map each
+  // detected large corner-square bounding box through the same contain-fit
+  // transform used to display the native camera frame.
+  const stageRect = stage.getBoundingClientRect();
+  const sw = stage.clientWidth, sh = stage.clientHeight;
+  const scale = Math.min(sw / video.videoWidth, sh / video.videoHeight);
+  const contentW = video.videoWidth * scale;
+  const contentH = video.videoHeight * scale;
+  const contentLeft = (sw - contentW) / 2;
+  const contentTop = (sh - contentH) / 2;
+  const tolerance = 1.5; // allow small sub-pixel rounding at rectangle edges
+
+  const matches = boxes.map((box, index) => {
+    if (![box?.x, box?.y, box?.w, box?.h].every(Number.isFinite)) return false;
+    const left = stageRect.left + contentLeft + box.x * contentW;
+    const top = stageRect.top + contentTop + box.y * contentH;
+    const right = left + box.w * contentW;
+    const bottom = top + box.h * contentH;
+    const guide = guides[index].getBoundingClientRect();
+    // Require the detected black square's complete bounding box to be inside
+    // its corresponding guide rectangle, not merely its center point.
+    return left >= guide.left - tolerance && top >= guide.top - tolerance
+      && right <= guide.right + tolerance && bottom <= guide.bottom + tolerance;
+  });
+  return { count: matches.filter(Boolean).length, matches };
 }
 
 function resetHTKStability() {
-  htkPreviousStabilityPoints = null;
-  htkCandidateSince = 0;
-  htkStableReady = false;
+  cameraStabilitySamples = [];
+  cameraStableReady = false;
+}
+
+function getCandidateMotionPx(previous, current, frameWidth = 720, frameHeight = 720) {
+  if (!previous || !current) return Infinity;
+  const deltas = [];
+  const prevPoints = new Map((previous.stabilityPoints || []).map(point => [point.index, point]));
+  for (const point of current.stabilityPoints || []) {
+    const old = prevPoints.get(point.index);
+    if (old) deltas.push(Math.hypot((point.x - old.x) * frameWidth, (point.y - old.y) * frameHeight));
+  }
+  if (deltas.length < 4 && previous.corners?.length === 4 && current.corners?.length === 4) {
+    for (let i = 0; i < 4; i++) deltas.push(Math.hypot(
+      (current.corners[i].x - previous.corners[i].x) * frameWidth,
+      (current.corners[i].y - previous.corners[i].y) * frameHeight));
+  }
+  if (!deltas.length) return Infinity;
+  deltas.sort((a, b) => a - b);
+  return deltas[Math.floor(deltas.length / 2)];
 }
 
 function updateHTKStabilityGate(result) {
   const now = Date.now();
-  if (result.formType !== 'BGD-HTK') {
-    resetHTKStability();
-    return { ready: !!result.ok, reason: result.reason || '' };
-  }
+  const candidate = result.selectedCandidate;
+  const geometryValid = !!result.geometryOk && !result.ambiguous && !result.selectedLost
+    && Array.isArray(candidate?.corners) && candidate.corners.length === 4
+    && (Number(result.matchedCornerCount) || 0) === 4
+    && (Number(result.fiducialCount) || 0) >= (Number(result.minimumFiducials) || 5);
+  const guideFit = geometryValid ? getGuideCornerContainment(candidate) : { count: 0, matches: [false, false, false, false] };
+  const guidePositionValid = guideFit.count >= 3;
 
-  if (!result.ok) {
-    const candidateAge = htkCandidateSince ? now - htkCandidateSince : Infinity;
-    const candidateActuallyLost = (Number(result.fiducialCount) || 0) < (Number(result.minimumFiducials) || 5)
-      || (Number(result.matchedCornerCount) || 0) < 3;
-    const removedBeforeConfirmation = !autoLocked && !htkStableReady
-      && candidateAge >= 250 && candidateActuallyLost;
-    const reason = removedBeforeConfirmation
-      ? 'Phiếu BGD-HTK bị rút khỏi khung trước khi camera xác nhận đủ mốc. Hãy đưa phiếu vào lại và căn đủ góc.'
-      : (result.reason || 'Đang tìm phiếu BGD-HTK');
-    if (removedBeforeConfirmation && now - htkRemovalWarnAt > 4500) {
-      htkRemovalWarnAt = now;
-      toast('Phiếu BGD-HTK đã rời khung trước khi nhận dạng hoàn tất. Hãy đặt phiếu lại vào khung camera.', 4200);
+  if (!geometryValid || !guidePositionValid) {
+    cameraStabilitySamples.push({ valid: false, time: now, reason: result.reason || '' });
+    if (cameraStabilitySamples.length > CAMERA_STABILITY_WINDOW) cameraStabilitySamples.shift();
+    cameraStableReady = false;
+    let consecutiveMisses = 0;
+    for (let i = cameraStabilitySamples.length - 1; i >= 0 && !cameraStabilitySamples[i].valid; i--) consecutiveMisses++;
+    if (consecutiveMisses >= 2) {
+      resetHTKStability();
+      autoLocked = false;
     }
-    resetHTKStability();
-    return { ready: false, reason };
+    const reason = !geometryValid
+      ? (result.reason || 'Đang tìm đủ 4 góc phiếu')
+      : `Mới có ${guideFit.count}/4 ô vuông góc nằm trong vùng căn chỉnh · cần ít nhất 3/4`;
+    return { ready: false, reason, guideFit };
   }
 
-  if (!htkCandidateSince) htkCandidateSince = now;
-  const points = Array.isArray(result.stabilityPoints) ? result.stabilityPoints : [];
-  const current = new Map(points.map(p => [p.index, { x: p.x, y: p.y }]));
-  if (current.size < 5) {
-    htkPreviousStabilityPoints = current;
-    htkStableReady = false;
-    return { ready: false, reason: 'Đã nhận phiếu BGD-HTK · đang đối chiếu mốc qua hai khung hình.' };
+  const sample = {
+    valid: true, time: now,
+    corners: candidate.corners.map(point => ({ x: point.x, y: point.y })),
+    stabilityPoints: Array.isArray(result.stabilityPoints) ? result.stabilityPoints.map(point => ({ ...point })) : [],
+    center: candidate.center ? { ...candidate.center } : null
+  };
+  const previousValid = [...cameraStabilitySamples].reverse().find(item => item.valid);
+  if (previousValid) {
+    const motion = getCandidateMotionPx(previousValid, sample,
+      Number(result.frameWidth) || 720, Number(result.frameHeight) || 720);
+    if (motion > CAMERA_STABILITY_MOTION_PX) {
+      cameraStabilitySamples = [];
+      cameraStableReady = false;
+      cameraStabilitySamples.push(sample);
+      return { ready: false, reason: `Phiếu đang dịch chuyển (${motion.toFixed(1)} px) · giữ điện thoại và phiếu chắc hơn.` };
+    }
   }
 
-  // One previous/current frame pair is enough to reject visible movement.
-  // This deliberately replaces the former 3-frame + ~2-second hold gate.
-  if (!htkPreviousStabilityPoints || htkPreviousStabilityPoints.size < 5) {
-    htkPreviousStabilityPoints = current;
-    htkStableReady = false;
-    return { ready: false, reason: 'Đã nhận đủ mốc BGD-HTK · đang kiểm tra chuyển động.' };
-  }
+  cameraStabilitySamples.push(sample);
+  if (cameraStabilitySamples.length > CAMERA_STABILITY_WINDOW) cameraStabilitySamples.shift();
+  const validSamples = cameraStabilitySamples.filter(item => item.valid);
+  const latestIsValid = cameraStabilitySamples[cameraStabilitySamples.length - 1]?.valid === true;
+  const span = cameraStabilitySamples.length >= 2
+    ? cameraStabilitySamples[cameraStabilitySamples.length - 1].time - cameraStabilitySamples[0].time : 0;
+  cameraStableReady = cameraStabilitySamples.length === CAMERA_STABILITY_WINDOW
+    && latestIsValid && validSamples.length >= CAMERA_STABILITY_MIN_VALID
+    && span >= CAMERA_STABILITY_MIN_AGE_MS;
 
-  const deltas = [];
-  for (const [index, point] of current) {
-    const previous = htkPreviousStabilityPoints.get(index);
-    if (previous) deltas.push(Math.hypot(point.x - previous.x, point.y - previous.y));
+  if (cameraStableReady) {
+    return { ready: true, reason: `Phiếu ổn định · đủ 4/4 góc · ${guideFit.count}/4 ô vuông đúng vùng · ${validSamples.length}/3 lần kiểm tra đạt · sẵn sàng chụp`, guideFit };
   }
-  htkPreviousStabilityPoints = current;
-  if (deltas.length < 5) {
-    htkStableReady = false;
-    return { ready: false, reason: 'Đang đối chiếu các mốc BGD-HTK…' };
-  }
+  return { ready: false, reason: `Đã nhận đủ 4/4 góc · ${guideFit.count}/4 ô vuông đúng vùng · đang giữ ổn định (${validSamples.length}/3 lần kiểm tra)`, guideFit };
+}
 
-  const sorted = [...deltas].sort((a, b) => a - b);
-  const medianMotion = sorted[Math.floor(sorted.length / 2)];
-  if (medianMotion > HTK_MOTION_THRESHOLD_PX) {
-    htkStableReady = false;
-    return { ready: false, reason: 'Phiếu BGD-HTK đang di chuyển · giữ phiếu và điện thoại chắc hơn.' };
-  }
+function showWorkflowModal(id) {
+  const modal = $(id);
+  if (!modal) return;
+  modal.classList.add('show');
+  modal.setAttribute('aria-hidden', 'false');
+  document.body.classList.add('workflow-modal-open');
+}
 
-  // Ready immediately after one valid frame-to-frame comparison. There is no
-  // elapsed-time requirement or minimum motion-check count.
-  htkStableReady = true;
-  return { ready: true, reason: `BGD-HTK đạt điều kiện · ${result.matchedCornerCount || 0}/4 góc · sẵn sàng chụp` };
+function hideWorkflowModal(id) {
+  const modal = $(id);
+  if (!modal) return;
+  modal.classList.remove('show');
+  modal.setAttribute('aria-hidden', 'true');
+  if (!document.querySelector('.workflow-modal.show')) document.body.classList.remove('workflow-modal-open');
+}
+
+function openCreateSessionModal() {
+  $('newSessionName').value = '';
+  $('newSessionSubjectSelect').value = PRESETS[config.subject] ? config.subject : 'Môn khác';
+  $('newSessionFormSelect').value = 'BGD-HTK';
+  renderNewSessionFields();
+  showWorkflowModal('createSessionModal');
+  setTimeout(() => $('newSessionName').focus(), 50);
+}
+
+function closeCreateSessionModal() { hideWorkflowModal('createSessionModal'); }
+
+function fillSessionEditorFields(session) {
+  $('editSessionName').value = session.name || '';
+  const subjectSelect = $('editSessionSubjectSelect');
+  subjectSelect.value = [...Object.keys(PRESETS), 'Môn khác'].includes(session.subject) ? session.subject : 'Môn khác';
+  $('editSessionFormSelect').value = session.formType || 'BGD-TVL';
+  const cfg = session.config || defaultConfig();
+  $('editCountP1').value = cfg.p1 ?? 0;
+  $('editCountP2').value = cfg.p2 ?? 0;
+  $('editCountP3').value = cfg.p3 ?? 0;
+  $('editP1Point').value = cfg.p1Point ?? 0.25;
+  $('editP2Point').value = cfg.p2Point ?? 1;
+  $('editP3Point').value = cfg.p3Point ?? 0.25;
+  $('sessionDetailsMeta').textContent = `${records.filter(record => record.sessionId === session.id).length} phiếu đã chấm · ${Object.keys(session.answerKeys || {}).length} mã đề đã có`;
+}
+
+function resetSessionEditorToPreset() {
+  const subject = $('editSessionSubjectSelect').value;
+  const defaults = PRESETS[subject] || { p1: 40, p2: 0, p3: 0, p1Point: 0.25, p2Point: 1, p3Point: 0.25 };
+  $('editCountP1').value = defaults.p1;
+  $('editCountP2').value = defaults.p2;
+  $('editCountP3').value = defaults.p3;
+  $('editP1Point').value = defaults.p1Point;
+  $('editP2Point').value = defaults.p2Point;
+  $('editP3Point').value = defaults.p3Point;
+}
+
+function openSessionDetailsModal() {
+  const session = getActiveSession();
+  if (!session) { toast('Chưa có phiên làm việc.'); return; }
+  sessionDetailsOpenId = session.id;
+  // Ensure the subject list exists for the edit form.
+  const select = $('editSessionSubjectSelect');
+  if (!select.options.length) select.innerHTML = [...Object.keys(PRESETS), 'Môn khác'].map(subject => `<option value="${escapeHtml(subject)}">${escapeHtml(subject)}</option>`).join('');
+  fillSessionEditorFields(session);
+  showWorkflowModal('sessionDetailsModal');
+}
+
+function closeSessionDetailsModal() {
+  sessionDetailsOpenId = null;
+  hideWorkflowModal('sessionDetailsModal');
+}
+
+function saveSessionDetails() {
+  const session = sessions.find(item => item.id === sessionDetailsOpenId);
+  if (!session) { closeSessionDetailsModal(); return; }
+  const name = $('editSessionName').value.trim();
+  if (!name) { toast('Vui lòng nhập tên phiên làm việc.'); $('editSessionName').focus(); return; }
+  const subject = $('editSessionSubjectSelect').value;
+  const base = PRESETS[subject] || { minutes: 50 };
+  const readCount = (id, max) => Math.max(0, Math.min(max, Math.floor(Number($(id).value) || 0)));
+  const readPoint = id => Math.max(0, Math.min(10, Number($(id).value) || 0));
+  const previousForm = session.formType;
+  session.name = name;
+  session.subject = subject;
+  session.formType = Object.prototype.hasOwnProperty.call(FORM_TYPES, $('editSessionFormSelect').value)
+    ? $('editSessionFormSelect').value : 'BGD-TVL';
+  session.config = {
+    ...(session.config || {}), subject, custom: subject === 'Môn khác',
+    p1: readCount('editCountP1', 40), p2: readCount('editCountP2', 8), p3: readCount('editCountP3', 6),
+    p1Point: readPoint('editP1Point'), p2Point: readPoint('editP2Point'), p3Point: readPoint('editP3Point'),
+    minutes: base.minutes || session.config?.minutes || 50
+  };
+  if (session.id === activeSessionId) {
+    applySession(session);
+    renderConfig(); updateKeyCodeSelect(); renderKeyEditor(); renderRosterSummary();
+    recalculateAll();
+    if (previousForm !== session.formType) {
+      stableSince = 0; autoLocked = false; selectedCameraCandidateCenter = null; latestCameraCandidate = null; cameraCandidates = [];
+      resetHTKStability(); if (cameraStream) layoutCameraGuide();
+    }
+  }
+  saveState(); renderSessionSelect(); updateResultsUI();
+  closeSessionDetailsModal();
+  toast(`Đã lưu thay đổi của phiên “${session.name}”.`);
+}
+
+function openManualAnswerModal() {
+  if (manualAnswerDraftActive) return;
+  manualAnswerDraftSnapshot = { answerKeys: clone(answerKeys), scoringExceptions: clone(scoringExceptions), activeCode };
+  manualAnswerDraftActive = true;
+  exceptionPanelOpen = false;
+  $('scoringExceptionsPanel').hidden = true;
+  $('toggleScoringExceptionsBtn').textContent = '＋ Thiết lập ngoại lệ chấm điểm';
+  $('toggleScoringExceptionsBtn').setAttribute('aria-expanded', 'false');
+  updateKeyCodeSelect(); renderKeyEditor();
+  $('toggleManualAnswerBtn')?.setAttribute('aria-expanded', 'true');
+  showWorkflowModal('manualAnswerModal');
+}
+
+function validateScoringExceptionsBeforeSave() {
+  for (const [code, raw] of Object.entries(scoringExceptions)) {
+    for (const [q, item] of Object.entries(raw?.p1 || {})) {
+      if (item?.mode === 'multi' && (!Array.isArray(item.accepted) || !item.accepted.length)) {
+        activeCode = code; keyTab = 'p1'; exceptionTab = 'p1'; exceptionPanelOpen = true;
+        updateKeyCodeSelect(); renderKeyEditor();
+        $('scoringExceptionsPanel').hidden = false;
+        $('toggleScoringExceptionsBtn').textContent = '－ Ẩn thiết lập ngoại lệ chấm điểm';
+        $('toggleScoringExceptionsBtn').setAttribute('aria-expanded', 'true');
+        toast(`Mã đề ${code}, câu ${Number(q) + 1}: hãy chọn ít nhất một đáp án được chấp nhận.`);
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function closeManualAnswerModal(commit = false) {
+  if (!manualAnswerDraftActive) { hideWorkflowModal('manualAnswerModal'); return; }
+  if (commit) {
+    if (!validateScoringExceptionsBeforeSave()) return;
+    manualAnswerDraftActive = false;
+    manualAnswerDraftSnapshot = null;
+    exceptionPanelOpen = false;
+    $('scoringExceptionsPanel').hidden = true;
+    saveState(); recalculateAll();
+    hideWorkflowModal('manualAnswerModal');
+    $('toggleManualAnswerBtn')?.setAttribute('aria-expanded', 'false');
+    toast(`Đã lưu đáp án cho phiên “${getActiveSession()?.name || ''}”.`);
+    return;
+  }
+  if (manualAnswerDraftSnapshot) {
+    answerKeys = manualAnswerDraftSnapshot.answerKeys;
+    scoringExceptions = normalizeSessionExceptions(manualAnswerDraftSnapshot.scoringExceptions);
+    activeCode = manualAnswerDraftSnapshot.activeCode;
+  }
+  manualAnswerDraftActive = false;
+  manualAnswerDraftSnapshot = null;
+  exceptionPanelOpen = false;
+  $('scoringExceptionsPanel').hidden = true;
+  updateKeyCodeSelect(); renderConfig(); renderKeyEditor();
+  hideWorkflowModal('manualAnswerModal');
+  $('toggleManualAnswerBtn')?.setAttribute('aria-expanded', 'false');
+  recalculateAll();
+  toast('Đã đóng phần nhập đáp án, không lưu thay đổi.');
 }
 
 function setActiveSessionFormType(formType) {
@@ -308,6 +730,7 @@ function setActiveSessionFormType(formType) {
   // geometry. This also handles changing the form while the camera is open.
   stableSince = 0;
   autoLocked = false;
+  selectedCameraCandidateCenter = null; latestCameraCandidate = null; cameraCandidates = [];
   resetHTKStability();
   if (cameraStream) layoutCameraGuide();
   if ($('cameraSubline')) $('cameraSubline').textContent = cameraStream
@@ -318,9 +741,11 @@ function setActiveSessionFormType(formType) {
 
 function switchSession(sessionId) {
   if (!sessions.some(s => s.id === sessionId) || sessionId === activeSessionId) return;
+  rememberScanGroupValue(scanGroupMode);
   persistActiveSession();
   activeSessionId = sessionId;
   applySession(getActiveSession());
+  restoreLastSavedScanGroupForActiveSession();
   renderSessionSelect();
   renderConfig();
   updateKeyCodeSelect();
@@ -330,42 +755,109 @@ function switchSession(sessionId) {
   saveState();
   stableSince = 0;
   autoLocked = false;
+  selectedCameraCandidateCenter = null; latestCameraCandidate = null; cameraCandidates = [];
   resetHTKStability();
   if (cameraStream) layoutCameraGuide();
   toast(`Đã chuyển sang ${getActiveSession()?.name || 'phiên làm việc'}.`);
 }
 
-function createNewSession() {
+async function deleteSelectedSession() {
+  const session = getActiveSession();
+  if (!session) return;
+  const sessionRecords = records.filter(record => record.sessionId === session.id);
+  const recordCount = sessionRecords.length;
+  const details = recordCount
+    ? ` Cùng với phiên này, ${recordCount} phiếu đã chấm và ảnh lưu tương ứng cũng sẽ bị xóa.`
+    : '';
+  if (!confirm(`Bạn có chắc muốn xóa phiên “${session.name}”?${details} Các phiên khác sẽ được giữ nguyên. Thao tác này không thể hoàn tác.`)) return;
+
+  // Save the currently edited session before removing it, then remove only
+  // records and image blobs that belong to this session.
   persistActiveSession();
-  const subject = $('newSessionSubjectSelect').value;
-  const formType = $('newSessionFormSelect')?.value === 'BGD-HTK' ? 'BGD-HTK' : 'BGD-TVL';
-  const name = $('newSessionName').value.trim() || `${subject} · ${new Date().toLocaleDateString('vi-VN')}`;
-  let nextConfig;
-  if (subject === 'Môn khác') {
-    const n = id => Math.max(0, Math.min(id === 'newCountP1' ? 40 : id === 'newCountP2' ? 8 : 6, Math.floor(Number($(id).value) || 0)));
-    const point = id => Math.max(0, Math.min(10, Number($(id).value) || 0));
-    nextConfig = {
-      subject: 'Môn khác', custom: true, p1: n('newCountP1'), p2: n('newCountP2'), p3: n('newCountP3'),
-      p1Point: point('newP1Point'), p2Point: point('newP2Point'), p3Point: point('newP3Point'),
-      minutes: 50
-    };
-  } else {
-    nextConfig = { subject, custom: false, ...clone(PRESETS[subject]) };
+  const removedIds = sessionRecords.map(record => record.id);
+  sessions = sessions.filter(item => item.id !== session.id);
+  records = records.filter(record => record.sessionId !== session.id);
+  delete savedScanGroupsBySession[session.id];
+
+  if (activeSessionId === session.id) {
+    if (sessions.length) {
+      activeSessionId = sessions[0].id;
+      applySession(getActiveSession());
+    } else {
+      const id = makeSessionId();
+      const freshConfig = defaultConfig();
+      const freshSession = normalizeSessionObject({
+        id,
+        name: 'Phiên làm việc 1',
+        subject: freshConfig.subject,
+        config: freshConfig,
+        formType: 'BGD-TVL',
+        answerKeys: { '0001': emptyKey() },
+        activeCode: '0001'
+      });
+      sessions = [freshSession];
+      activeSessionId = id;
+      applySession(freshSession);
+    }
   }
-  const id = makeSessionId();
-  const session = normalizeSessionObject({ id, name, subject, formType, config: nextConfig, answerKeys: { '0001': emptyKey() }, activeCode: '0001' });
-  sessions.push(session);
-  activeSessionId = id;
-  applySession(session);
-  $('newSessionName').value = '';
+
+  // Clear any preview that might still point to an image from the deleted session.
+  const oldPreview = $('lastScanCard')?.querySelector('img');
+  if (oldPreview?.dataset.objectUrl) URL.revokeObjectURL(oldPreview.dataset.objectUrl);
+  lastScanRecordId = null;
+  if ($('lastScanCard')) {
+    $('lastScanCard').className = 'last-scan empty-state';
+    $('lastScanCard').innerHTML = '<div class="empty-icon">▧</div><b>Chưa có phiếu</b><span>Ảnh và kết quả sẽ xuất hiện tại đây.</span>';
+  }
+
+  restoreLastSavedScanGroupForActiveSession();
   renderSessionSelect();
   renderConfig();
   updateKeyCodeSelect();
   renderKeyEditor();
   renderRosterSummary();
+  recalculateAll();
   saveState();
+
+  if (removedIds.length) {
+    const deletions = await Promise.allSettled(removedIds.map(id => deleteImage(id)));
+    const failed = deletions.filter(result => result.status === 'rejected').length;
+    if (failed) console.warn(`Không xóa được ${failed} ảnh trong IndexedDB của phiên đã xóa.`);
+  }
   updateResultsUI();
-  toast(`Đã tạo ${name}. Hãy nạp đáp án cho mã đề.`);
+  await restoreLastScan();
+  toast(`Đã xóa phiên “${session.name}”${recordCount ? ` cùng ${recordCount} phiếu đã chấm` : ''}.`);
+}
+
+function createNewSession() {
+  const name = $('newSessionName').value.trim();
+  if (!name) { toast('Vui lòng nhập tên phiên làm việc.'); $('newSessionName').focus(); return; }
+  persistActiveSession();
+  const subject = $('newSessionSubjectSelect').value;
+  const selectedFormType = $('newSessionFormSelect')?.value;
+  const formType = Object.prototype.hasOwnProperty.call(FORM_TYPES, selectedFormType) ? selectedFormType : 'BGD-HTK';
+  const base = PRESETS[subject] ? clone(PRESETS[subject]) : {
+    p1: 40, p2: 0, p3: 0, p1Point: 0.25, p2Point: 1, p3Point: 0.25, minutes: 50
+  };
+  const readCount = (id, max) => Math.max(0, Math.min(max, Math.floor(Number($(id).value) || 0)));
+  const readPoint = id => Math.max(0, Math.min(10, Number($(id).value) || 0));
+  const nextConfig = {
+    subject, custom: subject === 'Môn khác',
+    p1: readCount('newCountP1', 40), p2: readCount('newCountP2', 8), p3: readCount('newCountP3', 6),
+    p1Point: readPoint('newP1Point'), p2Point: readPoint('newP2Point'), p3Point: readPoint('newP3Point'),
+    minutes: base.minutes || 50
+  };
+  const id = makeSessionId();
+  const session = normalizeSessionObject({ id, name, subject, formType, config: nextConfig, answerKeys: { '0001': emptyKey() }, activeCode: '0001' });
+  rememberScanGroupValue(scanGroupMode);
+  sessions.push(session);
+  activeSessionId = id;
+  applySession(session);
+  restoreLastSavedScanGroupForActiveSession();
+  renderSessionSelect(); renderConfig(); updateKeyCodeSelect(); renderKeyEditor(); renderRosterSummary();
+  saveState(); updateResultsUI();
+  closeCreateSessionModal();
+  toast(`Đã tạo ${name}. Hãy nhập đáp án cho phiên này.`);
 }
 function ensureKey(code) {
   const normalized = normalizeCode(code) || '0001';
@@ -381,7 +873,7 @@ function ensureKey(code) {
 function initWorker() {
   if (worker) return worker;
   try {
-    worker = new Worker('./scanner.worker.js?v=1.15');
+    worker = new Worker('./scanner.worker.js?v=1.1.040');
     worker.onmessage = (event) => {
       const { id, result, error, type } = event.data || {};
       const pending = workerPending.get(id);
@@ -484,7 +976,7 @@ async function addScoreSummaryOverlay(sourceBlob, record) {
       ctx.fillText(text, centerX, centerY, maxWidth);
     };
 
-    if (formType === 'BGD-HTK') {
+    if (isHTKFormType(formType)) {
       // BGD-HTK has no printed score box. Put an added strip above the sheet,
       // never over the printed signature fields or answer bubbles. If an
       // overlay already has the strip, crop it before drawing the updated one.
@@ -585,8 +1077,11 @@ function goToStep(step) {
   document.querySelectorAll('.step-panel').forEach(el => el.classList.toggle('active', el.id === `step${n}`));
   document.querySelectorAll('.step[data-step]').forEach(el => {
     const s = Number(el.dataset.step);
-    el.classList.toggle('active', s === Number(n));
+    const isCurrent = s === Number(n);
+    el.classList.toggle('active', isCurrent);
     el.classList.toggle('done', s < Number(n));
+    if (isCurrent) el.setAttribute('aria-current', 'step');
+    else el.removeAttribute('aria-current');
   });
   window.scrollTo({ top: 0, behavior: 'smooth' });
   if (n === '3') updateResultsUI();
@@ -602,8 +1097,14 @@ function fillSubjectSelect() {
 }
 
 function renderNewSessionFields() {
-  const custom = $('newSessionSubjectSelect')?.value === 'Môn khác';
-  $('newCustomFields').hidden = !custom;
+  const subject = $('newSessionSubjectSelect')?.value || 'Toán';
+  const defaults = PRESETS[subject] ? PRESETS[subject] : { p1: 40, p2: 0, p3: 0, p1Point: 0.25, p2Point: 1, p3Point: 0.25 };
+  const fields = {
+    newCountP1: defaults.p1, newCountP2: defaults.p2, newCountP3: defaults.p3,
+    newP1Point: defaults.p1Point, newP2Point: defaults.p2Point, newP3Point: defaults.p3Point
+  };
+  Object.entries(fields).forEach(([id, value]) => { const input = $(id); if (input) input.value = value; });
+  $('newCustomFields').hidden = false;
 }
 
 function renderConfig() {
@@ -614,7 +1115,8 @@ function renderConfig() {
   $('scoringNote').textContent = config.subject === 'Tin học'
     ? 'Tin học: Phần II chỉ tính 2 câu chung và 2 câu theo một định hướng.'
     : `Điểm tối đa/câu: Phần I ${config.p1Point ?? 0.25}; Phần II ${config.p2Point ?? 1}; Phần III ${config.p3Point ?? 0.25}.`;
-  $('activeCodeLabel').textContent = activeCode;
+  const activeCodeLabel = $('activeCodeLabel');
+  if (activeCodeLabel) activeCodeLabel.textContent = activeCode;
   renderSessionSelect();
 }
 
@@ -624,7 +1126,8 @@ function updateKeyCodeSelect() {
   const codes = Object.keys(answerKeys).sort();
   $('keyCodeSelect').innerHTML = codes.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
   $('keyCodeSelect').value = activeCode;
-  $('activeCodeLabel').textContent = activeCode;
+  const activeCodeLabel = $('activeCodeLabel');
+  if (activeCodeLabel) activeCodeLabel.textContent = activeCode;
   $('removeCodeBtn').disabled = codes.length <= 1;
 }
 
@@ -632,13 +1135,22 @@ function selectedOptions(value, opts) {
   return `<option value="">—</option>` + opts.map(o => `<option value="${escapeHtml(o.value)}" ${String(o.value) === String(value) ? 'selected' : ''}>${escapeHtml(o.label)}</option>`).join('');
 }
 
+function getCodeExceptions(code = activeCode, create = true) {
+  if (!scoringExceptions[code] && create) scoringExceptions[code] = emptyCodeExceptions();
+  return scoringExceptions[code] || emptyCodeExceptions();
+}
+
 function renderKeyEditor() {
   const key = ensureKey(activeCode);
+  const exceptions = getCodeExceptions(activeCode);
   const host = $('keyEditor');
   if (keyTab === 'p1') {
     let html = '<div class="answer-grid">';
     for (let i = 0; i < config.p1; i++) {
-      html += `<div class="answer-cell"><label>Câu ${i + 1}</label><select data-p1="${i}">${selectedOptions(key.p1[i], ['A','B','C','D'].map(v => ({ value: v, label: v })))}</select></div>`;
+      const ex = exceptions.p1[i];
+      const disabled = ex?.mode === 'full' || ex?.mode === 'multi' ? 'disabled' : '';
+      const note = ex?.mode === 'full' ? '<small class="key-exception-hint">Toàn bộ điểm</small>' : ex?.mode === 'multi' ? `<small class="key-exception-hint">Chấp nhận: ${escapeHtml((ex.accepted || []).join(' / '))}</small>` : '';
+      html += `<div class="answer-cell"><label>Câu ${i + 1}${note}</label><select data-p1="${i}" ${disabled}>${selectedOptions(key.p1[i], ['A','B','C','D'].map(v => ({ value: v, label: v })))}</select></div>`;
     }
     html += '</div>';
     host.innerHTML = html;
@@ -646,8 +1158,12 @@ function renderKeyEditor() {
   } else if (keyTab === 'p2') {
     let html = '<div class="tf-grid">';
     for (let q = 0; q < config.p2; q++) {
-      html += `<div class="tf-card"><b>Câu ${q + 1}</b><div class="tf-parts">`;
-      for (let j = 0; j < 4; j++) html += `<label>${'abcd'[j]}<select data-p2="${q}" data-part="${j}">${selectedOptions(key.p2[q][j], [{ value: 'Đ', label: 'Đúng' }, { value: 'S', label: 'Sai' }])}</select></label>`;
+      const ex = exceptions.p2[q];
+      html += `<div class="tf-card"><b>Câu ${q + 1}${ex?.mode === 'full' ? ' · Toàn bộ điểm' : ''}</b><div class="tf-parts">`;
+      for (let j = 0; j < 4; j++) {
+        const disabled = ex?.mode === 'full' || ex?.alwaysCorrectItems?.includes(j) ? 'disabled' : '';
+        html += `<label>${'abcd'[j]}<select data-p2="${q}" data-part="${j}" ${disabled}>${selectedOptions(key.p2[q][j], [{ value: 'Đ', label: 'Đúng' }, { value: 'S', label: 'Sai' }])}</select></label>`;
+      }
       html += '</div></div>';
     }
     html += '</div>';
@@ -655,20 +1171,101 @@ function renderKeyEditor() {
     host.querySelectorAll('[data-p2]').forEach(el => el.addEventListener('change', () => { key.p2[Number(el.dataset.p2)][Number(el.dataset.part)] = el.value; updateKeyCompleteness(); saveState(); }));
   } else {
     let html = '<div class="answer-grid">';
-    for (let i = 0; i < config.p3; i++) html += `<div class="answer-cell"><label>Câu ${i + 1}</label><input data-p3="${i}" type="text" inputmode="decimal" maxlength="4" placeholder="VD: 7,5 / -7,5 / 1234" value="${escapeHtml(key.p3[i])}"></div>`;
+    for (let i = 0; i < config.p3; i++) {
+      const ex = exceptions.p3[i];
+      html += `<div class="answer-cell"><label>Câu ${i + 1}${ex?.mode === 'full' ? '<small class="key-exception-hint">Toàn bộ điểm</small>' : ''}</label><input data-p3="${i}" ${ex?.mode === 'full' ? 'disabled' : ''} type="text" inputmode="decimal" maxlength="4" placeholder="VD: 7,5 / -7,5 / 1234" value="${escapeHtml(key.p3[i])}"></div>`;
+    }
     html += '</div><p class="scoring-note">Mỗi cột chỉ chọn một ô: số 0–9 hoặc dấu đặc biệt cùng cột. Dấu trừ ở cột 1; dấu phẩy ở cột 2 hoặc 3. Tối đa 4 ký tự, tô từ trái sang phải. Ví dụ: 7,5 · -7,5 · 75,2 · 1234.</p>';
     host.innerHTML = html;
     host.querySelectorAll('[data-p3]').forEach(el => el.addEventListener('input', () => { key.p3[Number(el.dataset.p3)] = el.value.trim(); el.classList.toggle('invalid-answer', !!el.value.trim() && parseDecimal(el.value) == null); el.title = el.classList.contains('invalid-answer') ? 'Đáp án tối đa 4 ký tự/cột; dấu trừ ở cột 1, dấu phẩy ở cột 2 hoặc 3.' : ''; updateKeyCompleteness(); saveState(); }));
   }
   document.querySelectorAll('.key-tab').forEach(el => el.classList.toggle('active', el.dataset.keytab === keyTab));
   updateKeyCompleteness();
+  if (exceptionPanelOpen) renderScoringExceptionEditor();
+}
+
+function renderScoringExceptionEditor() {
+  const host = $('scoringExceptionsEditor');
+  if (!host) return;
+  const ex = getCodeExceptions(activeCode);
+  $('exceptionCodeLabel').textContent = activeCode;
+  document.querySelectorAll('.exception-tab').forEach(el => el.classList.toggle('active', el.dataset.exceptionTab === exceptionTab));
+  if (exceptionTab === 'p1') {
+    let html = '<div class="exception-table">';
+    for (let q = 0; q < config.p1; q++) {
+      const item = ex.p1[q] || { mode: 'normal' };
+      html += `<div class="exception-row p1-exception-row"><div class="exception-question">Câu ${q + 1}</div><select class="control exception-mode" data-ex-p1-mode="${q}"><option value="normal" ${item.mode !== 'multi' && item.mode !== 'full' ? 'selected' : ''}>Chấm bình thường</option><option value="multi" ${item.mode === 'multi' ? 'selected' : ''}>Nhiều đáp án được chấp nhận</option><option value="full" ${item.mode === 'full' ? 'selected' : ''}>Cho toàn bộ điểm câu</option></select>`;
+      if (item.mode === 'multi') {
+        html += `<div class="exception-options">${['A','B','C','D'].map(v => `<label><input type="checkbox" data-ex-p1-accepted="${q}" value="${v}" ${(item.accepted || []).includes(v) ? 'checked' : ''}>${v}</label>`).join('')}</div>`;
+      }
+      html += '</div>';
+    }
+    html += '</div>';
+    host.innerHTML = html;
+    host.querySelectorAll('[data-ex-p1-mode]').forEach(el => el.addEventListener('change', () => {
+      const q = Number(el.dataset.exP1Mode), mode = el.value;
+      if (mode === 'normal') delete ex.p1[q];
+      else if (mode === 'full') ex.p1[q] = { mode: 'full' };
+      else ex.p1[q] = { mode: 'multi', accepted: [] };
+      renderScoringExceptionEditor(); renderKeyEditor();
+    }));
+    host.querySelectorAll('[data-ex-p1-accepted]').forEach(el => el.addEventListener('change', () => {
+      const q = Number(el.dataset.exP1Accepted);
+      const current = ex.p1[q] || { mode: 'multi', accepted: [] };
+      const accepted = new Set(current.accepted || []);
+      if (el.checked) accepted.add(el.value); else accepted.delete(el.value);
+      ex.p1[q] = { mode: 'multi', accepted: [...accepted].sort() };
+      updateKeyCompleteness();
+      const note = document.querySelector(`[data-p1="${q}"]`)?.closest('.answer-cell')?.querySelector('.key-exception-hint');
+      if (note) note.textContent = `Chấp nhận: ${ex.p1[q].accepted.join(' / ')}`;
+    }));
+  } else if (exceptionTab === 'p2') {
+    let html = '<div class="exception-table">';
+    for (let q = 0; q < config.p2; q++) {
+      const item = ex.p2[q] || {};
+      html += `<div class="exception-row p2-exception-row"><div class="exception-question">Câu ${q + 1}</div><label class="exception-full-label"><input type="checkbox" data-ex-p2-full="${q}" ${item.mode === 'full' ? 'checked' : ''}> Cho toàn bộ điểm câu</label><div class="exception-item-options">${['a','b','c','d'].map((letter,j) => `<label><input type="checkbox" data-ex-p2-item="${q}" data-item="${j}" ${item.mode !== 'full' && (item.alwaysCorrectItems || []).includes(j) ? 'checked' : ''} ${item.mode === 'full' ? 'disabled' : ''}> Ý ${letter} luôn tính đúng</label>`).join('')}</div></div>`;
+    }
+    html += '</div>';
+    host.innerHTML = html;
+    host.querySelectorAll('[data-ex-p2-full]').forEach(el => el.addEventListener('change', () => {
+      const q = Number(el.dataset.exP2Full);
+      if (el.checked) ex.p2[q] = { mode: 'full' };
+      else delete ex.p2[q];
+      renderScoringExceptionEditor(); renderKeyEditor();
+    }));
+    host.querySelectorAll('[data-ex-p2-item]').forEach(el => el.addEventListener('change', () => {
+      const q = Number(el.dataset.exP2Item), j = Number(el.dataset.item);
+      const current = ex.p2[q]?.mode === 'items' ? ex.p2[q] : { mode: 'items', alwaysCorrectItems: [] };
+      const items = new Set(current.alwaysCorrectItems || []);
+      if (el.checked) items.add(j); else items.delete(j);
+      if (items.size) ex.p2[q] = { mode: 'items', alwaysCorrectItems: [...items].sort() };
+      else delete ex.p2[q];
+      renderKeyEditor();
+    }));
+  } else {
+    let html = '<div class="exception-table">';
+    for (let q = 0; q < config.p3; q++) {
+      html += `<div class="exception-row p3-exception-row"><div class="exception-question">Câu ${q + 1}</div><label class="exception-full-label"><input type="checkbox" data-ex-p3-full="${q}" ${ex.p3[q]?.mode === 'full' ? 'checked' : ''}> Cho toàn bộ điểm câu (không phụ thuộc có tô hay không)</label></div>`;
+    }
+    html += '</div>';
+    host.innerHTML = html;
+    host.querySelectorAll('[data-ex-p3-full]').forEach(el => el.addEventListener('change', () => {
+      const q = Number(el.dataset.exP3Full);
+      if (el.checked) ex.p3[q] = { mode: 'full' }; else delete ex.p3[q];
+      renderKeyEditor(); renderScoringExceptionEditor();
+    }));
+  }
 }
 
 function updateKeyCompleteness() {
   const key = ensureKey(activeCode);
-  const filledP1 = key.p1.slice(0, config.p1).filter(Boolean).length;
-  const filledP2 = key.p2.slice(0, config.p2).flat().filter(Boolean).length;
-  const filledP3 = key.p3.slice(0, config.p3).filter(v => parseDecimal(v) != null).length;
+  const ex = getCodeExceptions(activeCode);
+  const filledP1 = Array.from({ length: config.p1 }, (_,q) => key.p1[q] || ex.p1[q]?.mode === 'full' || (ex.p1[q]?.mode === 'multi' && ex.p1[q]?.accepted?.length)).filter(Boolean).length;
+  const filledP2 = Array.from({ length: config.p2 }, (_,q) => {
+    const item = ex.p2[q];
+    return item?.mode === 'full' ? 4 : (key.p2[q] || []).filter(Boolean).length + (item?.alwaysCorrectItems || []).filter(j => !key.p2[q]?.[j]).length;
+  }).reduce((a,b) => a+b,0);
+  const filledP3 = Array.from({ length: config.p3 }, (_,q) => parseDecimal(key.p3[q]) != null || ex.p3[q]?.mode === 'full').filter(Boolean).length;
   const total = config.p1 + config.p2 * 4 + config.p3;
   const done = filledP1 + filledP2 + filledP3;
   const completeness = total
@@ -697,7 +1294,7 @@ function addExamCode() {
 function removeExamCode() {
   if (Object.keys(answerKeys).length <= 1) return;
   if (!confirm(`Xóa đáp án mã đề ${activeCode}?`)) return;
-  delete answerKeys[activeCode]; activeCode = Object.keys(answerKeys).sort()[0];
+  delete answerKeys[activeCode]; delete scoringExceptions[activeCode]; activeCode = Object.keys(answerKeys).sort()[0];
   updateKeyCodeSelect(); renderKeyEditor(); renderConfig(); saveState();
 }
 
@@ -719,14 +1316,25 @@ function downloadKeyTemplate() {
   const ws = XLSX.utils.aoa_to_sheet(keyTemplateRows());
   ws['!cols'] = [{ wch: 14 }, { wch: 8 }, ...Object.keys(answerKeys).map(() => ({ wch: 18 }))];
   XLSX.utils.book_append_sheet(wb, ws, 'DapAn');
+  const exceptions = XLSX.utils.aoa_to_sheet([
+    ['Mã đề', 'Phần', 'Câu', 'Ý', 'Chế độ chấm', 'Đáp án được chấp nhận'],
+    ['', '', '', '', '', '']
+  ]);
+  exceptions['!cols'] = [{ wch: 12 }, { wch: 14 }, { wch: 8 }, { wch: 8 }, { wch: 28 }, { wch: 28 }];
+  XLSX.utils.book_append_sheet(wb, exceptions, 'NgoaiLe');
   const guide = XLSX.utils.aoa_to_sheet([
-    ['HƯỚNG DẪN NHẬP ĐÁP ÁN'],
-    ['Cột A: Phần (Phần I, Phần II hoặc Phần III). Cột B: số thứ tự câu.'],
-    ['Từ cột C trở đi: mỗi cột là một mã đề; tiêu đề cột phải là mã đề 4 chữ số.'],
+    ['HƯỚNG DẪN NHẬP ĐÁP ÁN VÀ NGOẠI LỆ'],
+    ['Sheet DapAn: Cột A là Phần; cột B là số câu; từ cột C trở đi là đáp án theo từng mã đề.'],
     ['Phần I: nhập một đáp án A, B, C hoặc D trong mỗi ô.'],
     ['Phần II: nhập đủ 4 ý theo thứ tự a-b-c-d, ví dụ Đ-S-Đ-S (có thể viết ĐSĐS).'],
     ['Phần III: nhập số trả lời ngắn, ví dụ 1,25 hoặc -0,5.'],
-    ['Có thể thêm cột mã đề mới ở bên phải. Không thay đổi hai cột đầu: Phần, Câu.']
+    ['Sheet NgoaiLe là tùy chọn. Mỗi dòng thiết lập một ngoại lệ theo mã đề, phần và câu.'],
+    ['Phần I: Chế độ chấm = Nhiều đáp án; cột Đáp án được chấp nhận nhập A;C hoặc A,C.'],
+    ['Phần I: Chế độ chấm = Toàn bộ điểm; không cần nhập đáp án được chấp nhận.'],
+    ['Phần II: Chế độ chấm = Luôn tính đúng; cột Ý nhập a, b, c hoặc d. Học sinh phải có tô một trong hai lựa chọn Đúng/Sai để được tính ý đó.'],
+    ['Phần II: Chế độ chấm = Toàn bộ điểm; bỏ trống cột Ý. Cả câu được tính điểm tối đa.'],
+    ['Phần III: Chế độ chấm = Toàn bộ điểm; không cần nhập cột Ý hoặc đáp án.'],
+    ['Tên sheet NgoaiLe phải giữ nguyên. Mã đề gồm 4 chữ số; số câu bắt đầu từ 1.']
   ]);
   XLSX.utils.book_append_sheet(wb, guide, 'HuongDan');
   XLSX.writeFile(wb, `Mau_dap_an_${normalizeText(config.subject)}.xlsx`);
@@ -845,6 +1453,7 @@ function importMatrixRows(matrix, imported) {
 
 function setScanGroupMode(mode, preserveValue = false) {
   const nextMode = mode === 'class' ? 'class' : 'room';
+  if (!preserveValue && scanGroupMode !== nextMode) rememberScanGroupValue(scanGroupMode);
   const value = preserveValue ? String($('scanGroupValue')?.value || '').trim() : '';
   scanGroupMode = nextMode;
   scanContext = { room: '', className: '', mode: nextMode };
@@ -858,6 +1467,8 @@ function setScanGroupMode(mode, preserveValue = false) {
   $('scanRoom').value = scanContext.room;
   $('scanClass').value = scanContext.className;
   if ($('scanGroupValue') && !preserveValue) $('scanGroupValue').value = '';
+  renderSavedScanGroups(preserveValue ? value : '');
+  updateScanGroupDisplay();
   saveState();
 }
 
@@ -868,6 +1479,8 @@ function updateScanGroupValue() {
   else scanContext.className = value;
   $('scanRoom').value = scanContext.room;
   $('scanClass').value = scanContext.className;
+  renderSavedScanGroups(value);
+  updateScanGroupDisplay();
   saveState();
 }
 
@@ -876,51 +1489,139 @@ function normalizeSbd(value) {
   return digits.length > 0 && digits.length <= 8 ? digits.padStart(8, '0') : '';
 }
 
+function normalizeRosterEntries(source) {
+  if (!Array.isArray(source)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const [index, raw] of source.entries()) {
+    const item = typeof raw === 'string' ? { sbd: raw } : (raw || {});
+    const sbd = normalizeSbd(item.sbd ?? item.SBD ?? item['Số báo danh']);
+    if (!sbd || seen.has(sbd)) continue;
+    seen.add(sbd);
+    out.push({
+      stt: Number(item.stt ?? item.STT ?? item['Số thứ tự']) || out.length + 1,
+      sbd,
+      name: String(item.name ?? item.hoTen ?? item['Họ tên'] ?? item['Họ và tên'] ?? '').trim(),
+      className: String(item.className ?? item.lop ?? item['Lớp'] ?? '').trim(),
+      room: String(item.room ?? item.phong ?? item['Phòng'] ?? item['Phòng thi'] ?? '').trim(),
+      score: item.score ?? item.diem ?? item['Điểm'] ?? '',
+      note: String(item.note ?? item.ghiChu ?? item['Ghi chú'] ?? '').trim()
+    });
+  }
+  return out.map((item, index) => ({ ...item, stt: index + 1 }));
+}
+
+function getSessionRosterEntries(session) {
+  if (!session) return [];
+  return normalizeRosterEntries(session.rosterEntries || session.rosterSbd || []);
+}
+
+function getRecordRosterSbdSet(record) {
+  const session = getRecordSession(record);
+  const entries = getSessionRosterEntries(session);
+  return new Set(entries.map(x => x.sbd));
+}
+
 function renderRosterSummary() {
   const el = $('rosterSummary');
   if (!el) return;
-  el.textContent = rosterSbd.length
-    ? `Đã nạp ${rosterSbd.length} SBD để hỗ trợ đối chiếu thủ công`
-    : 'Chưa nạp danh sách SBD';
+  el.textContent = rosterEntries.length
+    ? `Đã nạp ${rosterEntries.length} thí sinh (Họ tên, SBD, Lớp, Phòng)`
+    : 'Chưa nạp Danh sách Họ tên, SBD, Lớp, Phòng · Không bắt buộc';
 }
 
+function downloadRosterTemplate() {
+  if (!window.XLSX) { toast('Không tải được thư viện Excel.'); return; }
+  const wb = XLSX.utils.book_new();
+  // Room and class are stored with each student so unscanned students can be
+  // included in the correct export group for the selected session.
+  const ws = XLSX.utils.aoa_to_sheet([
+    ['STT', 'Họ và tên', 'SBD', 'Lớp', 'Phòng'],
+    [1, '', '', '', '']
+  ]);
+  ws['!cols'] = [{ wch: 10 }, { wch: 32 }, { wch: 16 }, { wch: 16 }, { wch: 16 }];
+  ws['!freeze'] = { xSplit: 0, ySplit: 1 };
+  XLSX.utils.book_append_sheet(wb, ws, 'Danh_sach');
+  const guide = XLSX.utils.aoa_to_sheet([
+    ['HƯỚNG DẪN DANH SÁCH HỌ VÀ TÊN, SBD, LỚP, PHÒNG'],
+    ['Cấu trúc theo mẫu: STT | Họ và tên | SBD | Lớp | Phòng.'],
+    ['STT: có thể để trống; ứng dụng tự đánh số theo thứ tự dòng.'],
+    ['Họ và tên: nên nhập đầy đủ để hiển thị trên bảng tổng hợp điểm; có thể để trống.'],
+    ['SBD: bắt buộc; tối đa 8 chữ số. SBD ngắn sẽ tự thêm số 0 ở đầu.'],
+    ['Lớp và Phòng: nên nhập để lọc/xuất kết quả theo từng lớp hoặc phòng; có thể để trống nếu không áp dụng.'],
+    ['Ứng dụng vẫn hỗ trợ các mẫu Excel cũ có STT, Họ tên, SBD, Lớp, Điểm, Ghi chú; cột Phòng không bắt buộc.']
+  ]);
+  guide['!cols'] = [{ wch: 130 }];
+  XLSX.utils.book_append_sheet(wb, guide, 'HuongDan');
+  XLSX.writeFile(wb, 'Mau_Danh_sach_STT_Ho_va_ten_SBD_Lop_Phong.xlsx');
+}
 async function importRosterExcel(file) {
   if (!window.XLSX) { toast('Không tải được thư viện Excel.'); return; }
   try {
     const wb = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: false });
-    const roster = new Set();
+    let imported = [];
     for (const sheetName of wb.SheetNames) {
       const ws = wb.Sheets[sheetName];
       const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false });
       if (!rows.length) continue;
-      const header = (rows[0] || []).map(normalizeText);
-      const aliases = ['sbd', 'sobd', 'sobaodanh', 'studentid', 'mahocsinh'];
-      let col = header.findIndex(h => aliases.includes(h));
-      let start = 0;
-      if (col >= 0) start = 1;
-      else {
-        col = 0;
-        // If the first row contains a textual header, skip it.
-        if (String(rows[0]?.[0] ?? '').trim() && !/^\d+$/.test(String(rows[0][0]).trim())) start = 1;
+      let headerIndex = -1;
+      let dataStart = 1;
+      let cols = {};
+      for (let r = 0; r < Math.min(rows.length, 8); r++) {
+        const header = (rows[r] || []).map(normalizeText);
+        const sbdCol = header.findIndex(h => ['sbd', 'sobd', 'sobaodanh', 'studentid', 'mahocsinh'].includes(h));
+        if (sbdCol >= 0) {
+          headerIndex = r;
+          dataStart = r + 1;
+          cols = {
+            stt: header.findIndex(h => ['stt', 'so thu tu', 'sothutu'].includes(h)),
+            sbd: sbdCol,
+            name: header.findIndex(h => ['hoten', 'hovaten', 'tenhoc sinh', 'tenhocsinh', 'name', 'fullname'].includes(h)),
+            className: header.findIndex(h => ['lop', 'class', 'classname'].includes(h)),
+            room: header.findIndex(h => ['phong', 'phongthi', 'room', 'roomnumber'].includes(h)),
+            score: header.findIndex(h => ['diem', 'score', 'tongdiem'].includes(h)),
+            note: header.findIndex(h => ['ghichu', 'note', 'remark'].includes(h))
+          };
+          break;
+        }
       }
-      for (const row of rows.slice(start)) {
-        const sbd = normalizeSbd(row?.[col]);
-        if (sbd) roster.add(sbd);
+      if (headerIndex < 0) {
+        // Backward compatibility: legacy files may contain only SBD in column A.
+        headerIndex = 0;
+        cols = { stt: -1, sbd: 0, name: -1, className: -1, room: -1, score: -1, note: -1 };
+        const firstCell = String(rows[0]?.[0] ?? '').trim();
+        dataStart = /^\d{1,8}$/.test(firstCell) ? 0 : 1;
+      }
+      for (const row of rows.slice(dataStart)) {
+        const rawSbd = String(row?.[cols.sbd] ?? '').trim();
+        const sbd = /^\d{1,8}$/.test(rawSbd) ? normalizeSbd(rawSbd) : '';
+        if (!sbd) continue;
+        imported.push({
+          stt: cols.stt >= 0 ? row?.[cols.stt] : imported.length + 1,
+          sbd,
+          name: cols.name >= 0 ? row?.[cols.name] : '',
+          className: cols.className >= 0 ? row?.[cols.className] : '',
+          room: cols.room >= 0 ? row?.[cols.room] : '',
+          score: cols.score >= 0 ? row?.[cols.score] : '',
+          note: cols.note >= 0 ? row?.[cols.note] : ''
+        });
       }
     }
-    if (!roster.size) { toast('Không tìm thấy SBD hợp lệ. Hãy dùng cột có tiêu đề SBD; chấp nhận tối đa 8 chữ số.'); return; }
-    rosterSbd = [...roster].sort();
+    rosterEntries = normalizeRosterEntries(imported);
+    if (!rosterEntries.length) { toast('Không tìm thấy SBD hợp lệ. Hãy dùng cột SBD; tối đa 8 chữ số.'); return; }
+    rosterSbd = rosterEntries.map(x => x.sbd);
     saveState(); renderRosterSummary(); recalculateAll();
-    toast(`Đã nạp ${rosterSbd.length} SBD để đối chiếu.`);
+    toast(`Đã nạp ${rosterEntries.length} thí sinh (Họ tên, SBD, Lớp, Phòng).`);
   } catch (err) {
-    console.error(err); toast('Không đọc được danh sách SBD: ' + err.message);
+    console.error(err); toast('Không đọc được Danh sách Họ và tên, SBD: ' + err.message);
   }
 }
 
 function clearRoster() {
   rosterSbd = [];
+  rosterEntries = [];
   saveState(); renderRosterSummary(); recalculateAll();
-  toast('Đã xóa danh sách đối chiếu SBD.');
+  toast('Đã xóa Danh sách Họ và tên, SBD.');
 }
 
 function normalizeTF(value) {
@@ -930,15 +1631,91 @@ function normalizeTF(value) {
   return String(value ?? '').trim().toUpperCase();
 }
 
+function parseExceptionSheet(matrix) {
+  if (!Array.isArray(matrix) || !matrix.length) return {};
+  const headers = (matrix[0] || []).map(normalizeText);
+  const find = (...names) => headers.findIndex(h => names.includes(h));
+  const col = {
+    code: find('made', 'examcode', 'mãđề'),
+    part: find('phan', 'part'),
+    question: find('cau', 'question'),
+    item: find('y', 'item'),
+    mode: find('chedoc ham', 'chedocham', 'mode', 'chedo'),
+    accepted: find('dapand uocchapnhan', 'dapanduocchapnhan', 'accepted', 'dap an')
+  };
+  // The normalized Vietnamese headers are accent-free; match the exact forms too.
+  if (col.code < 0) col.code = headers.findIndex(h => h.includes('made'));
+  if (col.part < 0) col.part = headers.findIndex(h => h.includes('phan'));
+  if (col.question < 0) col.question = headers.findIndex(h => h.includes('cau'));
+  if (col.item < 0) col.item = headers.findIndex(h => h === 'y' || h === 'item');
+  if (col.mode < 0) col.mode = headers.findIndex(h => h.includes('chedo') || h === 'mode');
+  if (col.accepted < 0) col.accepted = headers.findIndex(h => h.includes('dapanduocchapnhan') || h === 'accepted');
+  if (col.code < 0 || col.part < 0 || col.question < 0 || col.mode < 0) return {};
+  const output = {};
+  for (const row of matrix.slice(1)) {
+    const code = normalizeCode(row[col.code]);
+    const question = Number(String(row[col.question] ?? '').match(/\d+/)?.[0]);
+    const partText = normalizeText(row[col.part]);
+    const modeText = normalizeText(row[col.mode]);
+    const itemText = String(col.item >= 0 ? row[col.item] ?? '' : '').trim().toLowerCase();
+    const acceptedText = String(col.accepted >= 0 ? row[col.accepted] ?? '' : '').toUpperCase();
+    if (!/^\d{4}$/.test(code) || !Number.isInteger(question) || question < 1) continue;
+    const target = output[code] || (output[code] = emptyCodeExceptions());
+    const q = question - 1;
+    const isFull = modeText.includes('toanbodiem') || modeText.includes('mien diem') || modeText === 'full';
+    if (partText === 'phani' || partText === 'p1' || partText === '1') {
+      if (isFull) target.p1[q] = { mode: 'full' };
+      else if (modeText.includes('nhieudapan') || modeText.includes('chapnhannhieu') || modeText === 'multi') {
+        const accepted = [...new Set([...(target.p1[q]?.mode === 'multi' ? target.p1[q].accepted : []), ...acceptedText.split(/[;,|/\s]+/).map(v => v.trim()).filter(v => ['A','B','C','D'].includes(v))])];
+        if (accepted.length) target.p1[q] = { mode: 'multi', accepted };
+      }
+    } else if (partText === 'phanii' || partText === 'p2' || partText === '2') {
+      if (isFull) target.p2[q] = { mode: 'full' };
+      else if (modeText.includes('luontinhdung') || modeText.includes('luondung') || modeText === 'alwayscorrect') {
+        const itemIndex = ['a','b','c','d'].indexOf(itemText.replace(/[^abcd]/g, '').slice(0,1));
+        if (itemIndex >= 0 && target.p2[q]?.mode !== 'full') {
+          const existing = target.p2[q]?.alwaysCorrectItems || [];
+          target.p2[q] = { mode: 'items', alwaysCorrectItems: [...new Set([...existing, itemIndex])] };
+        }
+      }
+    } else if (partText === 'phaniii' || partText === 'p3' || partText === '3') {
+      if (isFull) target.p3[q] = { mode: 'full' };
+    }
+  }
+  return Object.fromEntries(Object.entries(output).flatMap(([code, value]) => {
+    const clean = normalizeCodeExceptions(value);
+    return Object.keys(clean.p1).length || Object.keys(clean.p2).length || Object.keys(clean.p3).length ? [[code, clean]] : [];
+  }));
+}
+
+function mergeCodeExceptions(base, incoming) {
+  const result = { ...(base || {}) };
+  for (const [code, value] of Object.entries(incoming || {})) {
+    const current = normalizeCodeExceptions(result[code]);
+    const next = normalizeCodeExceptions(value);
+    for (const part of ['p1','p2','p3']) current[part] = { ...current[part], ...next[part] };
+    if (Object.keys(current.p1).length || Object.keys(current.p2).length || Object.keys(current.p3).length) result[code] = current;
+  }
+  return normalizeSessionExceptions(result);
+}
+
 async function importAnswerExcel(file) {
   if (!window.XLSX) { toast('Không tải được thư viện Excel.'); return; }
   try {
     const wb = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: false });
     const imported = {};
+    let importedExceptions = {};
+    let sawExceptionSheet = false;
     let recognized = false;
     for (const name of wb.SheetNames) {
       const ws = wb.Sheets[name];
       const matrix = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: true });
+      const normalizedSheetName = normalizeText(name);
+      if (normalizedSheetName === 'ngoaile' || normalizedSheetName === 'scoringexceptions' || normalizedSheetName === 'exceptions') {
+        importedExceptions = mergeCodeExceptions(importedExceptions, parseExceptionSheet(matrix));
+        sawExceptionSheet = true;
+        continue;
+      }
       recognized = importMatrixRows(matrix, imported) || recognized;
       if (recognized) continue;
       const rows = XLSX.utils.sheet_to_json(ws, { defval: '', raw: false });
@@ -946,17 +1723,25 @@ async function importAnswerExcel(file) {
       if (!recognized) recognized = importWideRows(rows, imported) || recognized;
       else importWideRows(rows, imported);
     }
-    if (!recognized || !Object.keys(imported).length) {
+    const hasImportedExceptions = Object.keys(importedExceptions).length > 0;
+    if ((!recognized || !Object.keys(imported).length) && !hasImportedExceptions) {
       toast('Không nhận ra cấu trúc file. Hãy dùng mẫu Excel của ứng dụng.'); return;
     }
-    answerKeys = { ...answerKeys, ...imported };
-    activeCode = Object.keys(imported).sort()[0];
+    if (Object.keys(imported).length) {
+      answerKeys = { ...answerKeys, ...imported };
+      activeCode = Object.keys(imported).sort()[0];
+    }
+    if (hasImportedExceptions) {
+      scoringExceptions = mergeCodeExceptions(scoringExceptions, importedExceptions);
+      for (const code of Object.keys(importedExceptions)) if (!answerKeys[code]) answerKeys[code] = emptyKey();
+    }
     updateKeyCodeSelect(); renderConfig(); renderKeyEditor(); recalculateAll(); saveState();
     const importedCodes = Object.keys(imported);
     const p3Valid = importedCodes.reduce((sum, code) => sum + imported[code].p3.slice(0, config.p3).filter(v => parseDecimal(v) != null).length, 0);
     const p3Expected = importedCodes.length * config.p3;
-    const p3Note = config.p3 ? ` Phần III: ${p3Valid}/${p3Expected} đáp án số hợp lệ.` : '';
-    toast(`Đã nạp ${importedCodes.length} mã đề từ Excel.${p3Note}`, 4800);
+    const p3Note = config.p3 && importedCodes.length ? ` Phần III: ${p3Valid}/${p3Expected} đáp án số hợp lệ.` : '';
+    const exceptionNote = hasImportedExceptions ? ` Đã nạp ngoại lệ cho ${Object.keys(importedExceptions).length} mã đề.` : '';
+    toast(`${importedCodes.length ? `Đã nạp ${importedCodes.length} mã đề từ Excel.` : 'Đã nhập ngoại lệ chấm điểm.'}${p3Note}${exceptionNote}`, 4800);
   } catch (err) {
     console.error(err); toast('Không đọc được file Excel. Kiểm tra định dạng và thử lại.');
   } finally { $('keyFileInput').value = ''; }
@@ -984,63 +1769,21 @@ function parseDecimal(value) {
   return Number.isFinite(number) ? number : null;
 }
 
-function buildSheetSignature(record) {
-  const cfg = getRecordConfig(record);
-  const sbd = String(record.sbd || '').trim();
-  const code = String(record.examCode || '').trim();
-  if (!/^[0-9]{8}$/.test(sbd) || !/^[0-9]{4}$/.test(code)) return '';
-  const p1 = (record.p1 || []).slice(0, cfg.p1).map(v => v == null ? '' : String(v).toUpperCase());
-  const p2 = (record.p2 || []).slice(0, cfg.p2).map(row => (row || []).slice(0, 4).map(v => v === true ? 'T' : v === false ? 'F' : ''));
-  const p3 = (record.p3 || []).slice(0, cfg.p3).map(v => String(v ?? '').trim().replace(/[−–—﹣]/g, '-').replace(/[٫]/g, ','));
-  const responseCount = p1.filter(Boolean).length
-    + p2.reduce((sum, row) => sum + row.filter(Boolean).length, 0)
-    + p3.filter(Boolean).length;
-  if (responseCount < 1) return '';
-  return JSON.stringify([record.subject || cfg.subject, sbd, code, p1, p2, p3]);
-}
-
 function applyIdentityReviewStatus(record, warnings, _sessionRoster, codeProblem) {
-  // V1.5: only a wrong/missing exam code or a duplicate answer sheet triggers review.
-  // SBD read errors and duplicate SBD are intentionally not warnings/status flags.
-  const duplicateSheet = (!!record.originalHash && records.some(r => r.id !== record.id && r.originalHash && r.originalHash === record.originalHash))
-    || (!!record.sheetSignature && records.some(r => r.id !== record.id && r.sessionId === record.sessionId && r.sheetSignature && r.sheetSignature === record.sheetSignature));
-
-  if (duplicateSheet) addWarningUnique(warnings, 'Trùng phiếu: ảnh gốc hoặc nội dung trả lời trùng với một phiếu đã chấm.');
-
+  // Keep review focused on an invalid/missing exam code. Duplicate-sheet
+  // fingerprinting/signature checks have been removed as requested.
   const reasons = [];
   if (codeProblem) reasons.push('wrong-code');
-  if (duplicateSheet) reasons.push('duplicate-sheet');
   record.reviewReasons = reasons;
   record.needsReview = reasons.length > 0;
   record.reviewReason = reasons[0] || '';
-  return { duplicateSheet };
 }
 
 function reviewStatusLabel(record) {
-  const labels = {
-    'wrong-code': 'Sai mã đề',
-    'duplicate-sheet': 'Trùng phiếu'
-  };
+  const labels = { 'wrong-code': 'Sai mã đề' };
   const reasons = Array.isArray(record.reviewReasons) && record.reviewReasons.length
     ? record.reviewReasons : (record.reviewReason ? [record.reviewReason] : []);
   return reasons.map(reason => labels[reason]).filter(Boolean).join(' · ') || (record.score == null ? 'Chưa tính' : 'Đã chấm');
-}
-
-async function fingerprintBlob(blob) {
-  if (!blob) return '';
-  const buffer = await blob.arrayBuffer();
-  if (window.crypto?.subtle) {
-    const digest = await window.crypto.subtle.digest('SHA-256', buffer);
-    return [...new Uint8Array(digest)].map(x => x.toString(16).padStart(2, '0')).join('');
-  }
-  // Fallback for browsers without SubtleCrypto (e.g. non-secure local origins).
-  const bytes = new Uint8Array(buffer);
-  let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
-  for (let i = 0; i < bytes.length; i++) {
-    h1 = Math.imul(h1 ^ bytes[i], 0x01000193);
-    h2 = Math.imul(h2 ^ (bytes[i] + i), 0x85ebca6b);
-  }
-  return `fnv-${(h1 >>> 0).toString(16)}-${(h2 >>> 0).toString(16)}-${bytes.length}`;
 }
 
 function scoreRecord(record, addRuntimeWarnings = true) {
@@ -1083,12 +1826,27 @@ function scoreRecord(record, addRuntimeWarnings = true) {
     return record;
   }
 
+  const exceptions = normalizeCodeExceptions(session?.scoringExceptions?.[code]);
+
   let p1Correct = 0, p1Available = 0;
+  const p1Breakdown = [];
   for (let q = 0; q < cfg.p1; q++) {
     const expected = key.p1[q];
-    if (!expected) continue;
-    p1Available++;
-    if (record.p1?.[q] && String(record.p1[q]).toUpperCase() === String(expected).toUpperCase()) p1Correct++;
+    const exception = exceptions.p1[q];
+    const got = String(record.p1?.[q] || '').toUpperCase();
+    let correct = false, mode = 'normal';
+    if (exception?.mode === 'full') {
+      correct = true; mode = 'full'; p1Available++;
+    } else if (exception?.mode === 'multi' && Array.isArray(exception.accepted) && exception.accepted.length) {
+      mode = 'multi'; p1Available++;
+      correct = !!got && exception.accepted.includes(got);
+    } else {
+      if (!expected) { p1Breakdown.push({ question: q + 1, correct: false, available: false, mode }); continue; }
+      p1Available++;
+      correct = !!got && got === String(expected).toUpperCase();
+    }
+    if (correct) p1Correct++;
+    p1Breakdown.push({ question: q + 1, correct, available: true, mode });
   }
 
   let p2Score = 0, p2Available = 0;
@@ -1117,18 +1875,33 @@ function scoreRecord(record, addRuntimeWarnings = true) {
   }
   for (let q = 0; q < cfg.p2; q++) {
     const expectedRow = key.p2[q] || [];
-    let correct = 0, complete = true;
-    for (let j = 0; j < 4; j++) {
-      const exp = normalizeTF(expectedRow[j]);
-      if (!['Đ', 'S'].includes(exp)) { complete = false; continue; }
-      p2Available++;
-      const got = record.p2?.[q]?.[j];
-      if (got === (exp === 'Đ')) correct++;
-    }
+    const exception = exceptions.p2[q] || {};
     const scored = p2ScoredQuestions.has(q);
-    const points = complete && scored ? p2Points[correct] * Number(cfg.p2Point ?? 1) : 0;
+    let correct = 0, complete = true, points = 0;
+    if (exception.mode === 'full') {
+      // Full-question exception: ignore the answer key and the student's marks.
+      correct = 4; complete = true; p2Available += 4;
+      points = scored ? p2Points[4] * Number(cfg.p2Point ?? 1) : 0;
+    } else {
+      const forcedItems = new Set(exception.alwaysCorrectItems || []);
+      for (let j = 0; j < 4; j++) {
+        const got = record.p2?.[q]?.[j];
+        if (forcedItems.has(j)) {
+          // This item is accepted as correct only when the student marked either Đúng or Sai.
+          // A blank item is not credited, but it does not require a key entry.
+          p2Available++;
+          if (got === true || got === false) correct++;
+          continue;
+        }
+        const exp = normalizeTF(expectedRow[j]);
+        if (!['Đ', 'S'].includes(exp)) { complete = false; continue; }
+        p2Available++;
+        if (got === (exp === 'Đ')) correct++;
+      }
+      points = complete && scored ? p2Points[correct] * Number(cfg.p2Point ?? 1) : 0;
+    }
     if (complete && scored) p2Score += points;
-    p2Breakdown.push({ correct, complete, scored, points });
+    p2Breakdown.push({ correct, complete, scored, points, mode: exception.mode === 'full' ? 'full' : (exception.alwaysCorrectItems?.length ? 'items' : 'normal'), alwaysCorrectItems: exception.alwaysCorrectItems || [] });
   }
   record.p2Direction = p2Direction;
 
@@ -1139,8 +1912,11 @@ function scoreRecord(record, addRuntimeWarnings = true) {
     const scannedRaw = String(record.p3?.[q] ?? '').trim();
     const expected = parseDecimal(expectedRaw);
     const got = parseDecimal(scannedRaw);
+    const exception = exceptions.p3[q];
     let result = 'KEY_MISSING';
-    if (expected == null) {
+    if (exception?.mode === 'full') {
+      p3Available++; p3Correct++; result = 'EXEMPT_FULL';
+    } else if (expected == null) {
       missingP3Keys.push(q + 1);
     } else {
       p3Available++;
@@ -1167,7 +1943,7 @@ function scoreRecord(record, addRuntimeWarnings = true) {
   const p3Point = Number(cfg.p3Point ?? 0.25);
   const p1Score = p1Correct * p1Point;
   const p3Score = p3Correct * p3Point;
-  record.p1Correct = p1Correct; record.p1Available = p1Available;
+  record.p1Correct = p1Correct; record.p1Available = p1Available; record.p1Breakdown = p1Breakdown;
   record.p2Breakdown = p2Breakdown; record.p3Correct = p3Correct; record.p3Available = p3Available;
   record.p3KeyCount = p3Available; record.p3Details = p3Details;
   record.p1Score = round2(p1Score); record.p2Score = round2(p2Score); record.p3Score = round2(p3Score);
@@ -1178,7 +1954,7 @@ function scoreRecord(record, addRuntimeWarnings = true) {
   record.maxScore = round2(cfg.p1 * p1Point + p2ScoredQuestions.size * p2Point + cfg.p3 * p3Point);
   record.score = round2(p1Score + p2Score + p3Score);
 
-  // V1.5 review status: wrong exam code or duplicate answer sheet only.
+  // Review status focuses on a wrong or missing exam code.
   applyIdentityReviewStatus(record, warnings, sessionRoster, codeProblem);
   record.warnings = warnings;
   return record;
@@ -1192,7 +1968,7 @@ function resultFromScan(scan, id, filename, context = {}) {
   const record = {
     id, filename, createdAt: new Date().toISOString(), sessionId: context.sessionId || activeSessionId, subject: context.subject || config.subject, formType: context.formType || activeFormType || 'BGD-TVL',
     room: String(context.room || ''), className: String(context.className || ''),
-    sbd: answers.sbd || '', examCode: answers.examCode || '', scanValid: !!scan.valid,
+    sbd: answers.sbd || '', sbdRequired: context.sbdRequired !== false, examCode: answers.examCode || '', scanValid: !!scan.valid,
     p1: answers.p1 || Array(40).fill(null), p1Status: answers.p1Status || [],
     p2: answers.p2 || Array.from({ length: 8 }, () => Array(4).fill(null)), p2Status: answers.p2Status || [],
     // Keep every decoded short answer as a string all the way into scoreRecord.
@@ -1213,7 +1989,9 @@ function hideCameraResultBanner() {
   clearTimeout(cameraResultTimer);
   cameraResultTimer = null;
   const banner = $('cameraResultBanner');
-  if (banner) banner.hidden = true;
+  if (banner) { banner.hidden = true; banner.classList.remove('is-error'); }
+  $('cameraResultUnit')?.removeAttribute('hidden');
+  $('cameraResultParts')?.removeAttribute('hidden');
   document.body.classList.remove('camera-result-visible');
 }
 
@@ -1228,6 +2006,9 @@ function showCameraResultBanner(record) {
   const banner = $('cameraResultBanner');
   if (!banner) return;
   clearTimeout(cameraResultTimer);
+  banner.classList.remove('is-error');
+  $('cameraResultUnit').hidden = false;
+  $('cameraResultParts').hidden = false;
   const scored = record.score != null && Number.isFinite(Number(record.score));
   $('cameraResultKicker').textContent = scored ? 'ĐÃ CHẤM XONG' : 'ĐÃ LƯU PHIẾU';
   $('cameraResultTotal').textContent = scored ? formatCameraScore(record.score) : '—';
@@ -1249,7 +2030,77 @@ function showCameraResultBanner(record) {
       if (banner) banner.hidden = true;
       document.body.classList.remove('camera-result-visible');
     }, 240);
-  }, 3600);
+  }, 5000);
+}
+
+function isReadableIdentityDigits(value, expectedLength, states = []) {
+  const digits = String(value ?? '').trim();
+  if (!new RegExp(`^\\d{${expectedLength}}$`).test(digits)) return false;
+  return !states.some(state => ['EMPTY', 'DOUBLE', 'UNCERTAIN'].includes(String(state || '').toUpperCase()));
+}
+
+function hasAnyScoringKeyData(key, exceptionRaw) {
+  if (!key || typeof key !== 'object') return false;
+  const p1Has = Array.isArray(key.p1) && key.p1.some(value => ['A', 'B', 'C', 'D'].includes(String(value ?? '').trim().toUpperCase()));
+  const p2Has = Array.isArray(key.p2) && key.p2.some(row => Array.isArray(row) && row.some(value => ['Đ', 'S'].includes(normalizeTF(value))));
+  const p3Has = Array.isArray(key.p3) && key.p3.some(value => parseDecimal(value) != null);
+  const exceptions = normalizeCodeExceptions(exceptionRaw);
+  const hasException = Object.values(exceptions).some(section => Object.keys(section || {}).length > 0);
+  return p1Has || p2Has || p3Has || hasException;
+}
+
+function getScanRefusalMessage(scan, answerKeyMap, exceptionMap, readSbd = true) {
+  if (!scan?.valid) return 'Chưa nhận diện được phiếu đầy đủ 4 góc. Kiểm tra và quét lại!';
+  const answers = scan.answers || {};
+  const states = answers.idStates || {};
+  const codeReadable = isReadableIdentityDigits(answers.examCode, 4, states.code || []);
+  const sbdReadable = !readSbd || isReadableIdentityDigits(answers.sbd, 8, states.sbd || []);
+  const issues = [];
+
+  if (readSbd && !sbdReadable) issues.push('Chưa quét được SBD');
+  if (!codeReadable) {
+    issues.push('Chưa quét được Mã đề');
+  } else {
+    const code = normalizeCode(answers.examCode);
+    const key = answerKeyMap && Object.prototype.hasOwnProperty.call(answerKeyMap, code) ? answerKeyMap[code] : null;
+    if (!key) issues.push(`Mã đề ${code} không có trong đáp án của phiên này`);
+    else if (!hasAnyScoringKeyData(key, exceptionMap?.[code])) issues.push(`Chưa có đáp án cho mã đề ${code}`);
+  }
+
+  if (!issues.length) return '';
+  return `${issues.join('; ')}. Kiểm tra và quét lại!`;
+}
+
+function showCameraIdentityError(message = 'Chưa quét được Mã đề. Kiểm tra và quét lại!') {
+  if (!cameraStream || !document.body.classList.contains('camera-live')) return;
+  const banner = $('cameraResultBanner');
+  if (!banner) return;
+  clearTimeout(cameraResultTimer);
+  banner.classList.add('is-error');
+  $('cameraResultKicker').textContent = 'TỪ CHỐI CHẤM';
+  $('cameraResultTotal').textContent = String(message || 'Thông tin phiếu chưa hợp lệ. Kiểm tra và quét lại!');
+  $('cameraResultUnit').hidden = true;
+  $('cameraResultParts').hidden = true;
+  banner.hidden = false;
+  document.body.classList.add('camera-result-visible');
+  banner.classList.remove('is-visible');
+  requestAnimationFrame(() => banner.classList.add('is-visible'));
+  cameraResultTimer = setTimeout(() => {
+    banner.classList.remove('is-visible');
+    setTimeout(() => {
+      if (banner) banner.hidden = true;
+      document.body.classList.remove('camera-result-visible');
+    }, 240);
+  }, 5200);
+}
+
+function loadScanSbdPreference() {
+  const toggle = $('scanSbdMode');
+  if (!toggle) return;
+  try {
+    const saved = localStorage.getItem(SCAN_SBD_PREF_KEY);
+    toggle.checked = saved == null ? true : saved === 'true';
+  } catch (_) { toggle.checked = true; }
 }
 
 async function processPhoto(bitmap, originalBlob, filename, options = {}) {
@@ -1269,15 +2120,38 @@ async function processPhoto(bitmap, originalBlob, filename, options = {}) {
     const scanConfig = sessionForScan?.config || config;
     const scanKeys = sessionForScan?.answerKeys || answerKeys;
     const scanSubject = previousRecord?.subject || sessionForScan?.subject || scanConfig.subject || config.subject;
-    const scan = await askWorker('scan', bitmap, { ...(Number.isInteger(options.orientation) ? { orientation: options.orientation } : {}), activeCounts: { p1: scanConfig.p1, p2: scanConfig.p2, p3: scanConfig.p3 }, answerKeys: clone(scanKeys), formType });
+    const readSbd = options.cameraCapture
+      ? options.readSbd !== false
+      : (options.preserveContext && previousRecord
+          ? (previousRecord.sbdRequired !== undefined ? previousRecord.sbdRequired !== false : !!previousRecord.sbd)
+          : true);
+    const scan = await askWorker('scan', bitmap, { ...(Number.isInteger(options.orientation) ? { orientation: options.orientation } : {}), ...(options.selectedCandidate?.corners?.length === 4 ? { selectedCandidate: options.selectedCandidate } : {}), activeCounts: { p1: scanConfig.p1, p2: scanConfig.p2, p3: scanConfig.p3 }, answerKeys: clone(scanKeys), formType, readSbd });
+    const sbdRequired = readSbd;
+    const refusalMessage = getScanRefusalMessage(
+      scan,
+      scanKeys,
+      sessionForScan?.scoringExceptions || scoringExceptions,
+      sbdRequired
+    );
+    if (refusalMessage) {
+      if (options.cameraCapture) {
+        lastCameraIdentityRejected = true;
+        showCameraIdentityError(refusalMessage);
+        $('qualityStatus').classList.remove('good');
+        $('qualityStatus').innerHTML = `<span class="status-dot"></span><span>${escapeHtml(refusalMessage)} · chưa lưu kết quả</span>`;
+      } else {
+        toast(refusalMessage, 5200);
+      }
+      // Reject before creating a record or persisting original/warped/annotated images.
+      return null;
+    }
     const context = options.preserveContext && previousRecord
-      ? { room: previousRecord.room, className: previousRecord.className, formType,
+      ? { room: previousRecord.room, className: previousRecord.className, formType, sbdRequired: readSbd,
           sessionId: sessionIdForScan, subject: scanSubject }
       : { room: $('scanRoom')?.value.trim() || '', className: $('scanClass')?.value.trim() || '', formType,
-          sessionId: sessionIdForScan, subject: scanSubject };
+          sessionId: sessionIdForScan, subject: scanSubject, sbdRequired: readSbd };
     const record = resultFromScan(scan, id, filename || 'phieu.jpg', context);
-    record.originalHash = await fingerprintBlob(originalBlob);
-    record.sheetSignature = buildSheetSignature(record);
+    if (options.cameraCapture && options.readSbd === false) record.sbd = '';
     const scanRoster = sessionForScan?.rosterSbd || rosterSbd;
     const scanKeySet = sessionForScan?.answerKeys || scanKeys;
     applyIdentityReviewStatus(record, record.warnings, scanRoster, !/^\d{4}$/.test(String(record.examCode || '')) || !Object.prototype.hasOwnProperty.call(scanKeySet, normalizeCode(record.examCode)));
@@ -1289,7 +2163,7 @@ async function processPhoto(bitmap, originalBlob, filename, options = {}) {
     else records.push(record);
     recalculateAll(); updateScanCounters(); await renderLastScan(records.find(r => r.id === id) || record, overlayBlob);
     $('qualityStatus').classList.add('good');
-    $('qualityStatus').innerHTML = '<span class="status-dot"></span><span>Đã chấm xong · nhấc phiếu để tiếp tục</span>';
+    $('qualityStatus').innerHTML = '<span class="status-dot"></span><span>Đã chấm xong</span>';
     showCameraResultBanner(record);
     playBeep();
     toast(record.score == null ? (record.needsReview ? `Đã lưu ảnh ${filename || ''}; kiểm tra thông tin phiếu.` : `Đã lưu ảnh ${filename || ''}; chưa đủ dữ liệu để tính điểm.`) : `Đã chấm ${record.sbd || 'chưa rõ SBD'} · ${record.score.toFixed(2)} điểm${record.needsReview ? ` · ${reviewStatusLabel(record)}` : ''}.`);
@@ -1383,22 +2257,109 @@ function updateScanCounters() {
 }
 
 function updateQualityUI(result) {
+  cameraCandidates = Array.isArray(result.candidates) ? result.candidates : [];
+  latestCameraCandidate = result.selectedCandidate || null;
+  renderSheetCandidateOverlay();
+  const guideCenter = $('guideCenter');
+  if (guideCenter) guideCenter.style.display = result.ambiguous ? 'none' : '';
   const el = $('qualityStatus');
   el.classList.toggle('good', !!result.ok);
   el.innerHTML = `<span class="status-dot"></span><span>${escapeHtml(result.reason || (result.ok ? 'Phiếu sẵn sàng' : 'Đang tìm phiếu'))}</span>`;
-  const cornerMatches = Array.isArray(result.cornerMatches) ? result.cornerMatches : [false, false, false, false];
+  const guideFit = getGuideCornerContainment(result.selectedCandidate || latestCameraCandidate);
+  const cornerMatches = guideFit.matches;
   document.querySelectorAll('.guide-corner').forEach((node, index) => {
     node.classList.toggle('matched', !!cornerMatches[index]);
-    node.setAttribute('aria-label', `${['Trên trái', 'Trên phải', 'Dưới phải', 'Dưới trái'][index]} ${cornerMatches[index] ? 'đã khớp' : 'chưa khớp'}`);
+    node.setAttribute('aria-label', `${['Trên trái', 'Trên phải', 'Dưới phải', 'Dưới trái'][index]} ${cornerMatches[index] ? 'đã nằm trong vùng căn chỉnh' : 'chưa nằm trong vùng căn chỉnh'}`);
   });
   $('guideCenter')?.classList.toggle('is-ready', !!result.ok);
-  $('captureBtn').disabled = !cameraStream || !result.ok || scanBusy;
-  const expectedMarkers = Number(result.expectedFiducials) || (result.formType === 'BGD-HTK' ? 10 : 8);
+  const captureCooldownActive = Date.now() < Math.max(cameraPostScanReadyAt, autoCaptureBlockedUntil);
+  $('captureBtn').disabled = !cameraStream || !result.ok || scanBusy || captureCooldownActive;
+  const expectedMarkers = Number(result.expectedFiducials) || (isHTKFormType(result.formType) ? 10 : 8);
   $('markerQuality').textContent = result.fiducialCount ? `${result.fiducialCount}/${expectedMarkers} mốc ngoài · ${result.formLabel || FORM_TYPES[result.formType] || FORM_TYPES[getActiveFormType()]}` : result.markerCount ? `${result.markerCount} ứng viên · ${FORM_TYPES[result.formType] || FORM_TYPES[getActiveFormType()]}` : `Chưa thấy mốc · ${FORM_TYPES[result.formType] || FORM_TYPES[getActiveFormType()]}`;
-  $('sharpnessQuality').textContent = result.sharpness ? `${result.sharpness} ${result.sharpness > 16 ? '· đạt' : '· mờ'}` : 'Chưa có';
-  const matched = Number(result.matchedCornerCount ?? cornerMatches.filter(Boolean).length);
-  $('alignQuality').textContent = result.ok ? `Đủ ${matched}/4 góc · sẵn sàng` : `Khớp ${matched}/4 góc`;
+  $('sharpnessQuality').textContent = result.sharpness ? `${result.sharpness} · ảnh xem trước` : 'Chưa có';
+  const matched = Number(result.matchedCornerCount ?? (result.selectedCandidate ? 4 : 0));
+  $('alignQuality').textContent = `${matched}/4 góc · ${guideFit.count}/4 ô trong vùng`;
   // Camera input remains in the native orientation supplied by the device.
+}
+
+function renderSheetCandidateOverlay() {
+  const stage = $('cameraStage'), svg = $('sheetCandidateOverlay'), video = $('cameraVideo');
+  if (!stage || !svg || !video || !video.videoWidth || !video.videoHeight) return;
+  const sw = stage.clientWidth, sh = stage.clientHeight;
+  const scale = Math.min(sw / video.videoWidth, sh / video.videoHeight);
+  const contentW = video.videoWidth * scale, contentH = video.videoHeight * scale;
+  const left = (sw - contentW) / 2, top = (sh - contentH) / 2;
+  svg.setAttribute('viewBox', `0 0 ${sw} ${sh}`);
+  svg.setAttribute('width', String(sw)); svg.setAttribute('height', String(sh));
+  svg.innerHTML = '';
+  const ns = 'http://www.w3.org/2000/svg';
+  // Highlight the currently accepted candidate (automatic or user-selected).
+  // Candidate points are normalized to the native camera frame, so map them
+  // through the same object-fit:contain geometry used by the live video.
+  const activeCenter = selectedCameraCandidateCenter || latestCameraCandidate?.center || null;
+  const selectedMatch = activeCenter ? cameraCandidates.map((candidate, index) => ({ index,
+    d: Math.hypot(candidate.center.x - activeCenter.x, candidate.center.y - activeCenter.y) }))
+    .sort((a, b) => a.d - b.d)[0] : null;
+  const isSelected = (_candidate, index) => !!selectedMatch && selectedMatch.index === index && selectedMatch.d < 0.20;
+  const addLine = (x1, y1, x2, y2, className) => {
+    const line = document.createElementNS(ns, 'line');
+    line.setAttribute('x1', String(x1)); line.setAttribute('y1', String(y1));
+    line.setAttribute('x2', String(x2)); line.setAttribute('y2', String(y2));
+    line.setAttribute('class', className);
+    line.setAttribute('aria-hidden', 'true');
+    svg.appendChild(line);
+  };
+  cameraCandidates.forEach((candidate, index) => {
+    const points = candidate.corners.map(p => ({ x: left + p.x * contentW, y: top + p.y * contentH }));
+    const pts = points.map(p => `${p.x},${p.y}`).join(' ');
+    const selected = isSelected(candidate, index);
+    const polygon = document.createElementNS(ns, 'polygon');
+    polygon.setAttribute('points', pts);
+    polygon.setAttribute('class', `sheet-candidate-polygon${selected ? ' selected' : ''}`);
+    polygon.setAttribute('tabindex', '0');
+    polygon.setAttribute('role', 'button');
+    polygon.setAttribute('aria-label', `Chọn phiếu ${index + 1}, điểm khớp ${candidate.score}`);
+    polygon.dataset.candidateIndex = String(index);
+    polygon.addEventListener('click', () => selectCameraCandidate(index));
+    polygon.addEventListener('keydown', event => {
+      if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); selectCameraCandidate(index); }
+    });
+    svg.appendChild(polygon);
+
+    // Add a high-contrast X exactly at each detected sheet corner. A dark
+    // under-stroke keeps the neon-green marker visible over both paper and
+    // dark surroundings. The markers are visual only and never alter scan data.
+    const crossHalf = selected ? 9 : 8;
+    points.forEach(point => {
+      const x = point.x, y = point.y, h = crossHalf;
+      addLine(x - h, y - h, x + h, y + h, 'sheet-candidate-cross-shadow');
+      addLine(x - h, y + h, x + h, y - h, 'sheet-candidate-cross-shadow');
+      addLine(x - h, y - h, x + h, y + h, `sheet-candidate-cross${selected ? ' selected' : ''}`);
+      addLine(x - h, y + h, x + h, y - h, `sheet-candidate-cross${selected ? ' selected' : ''}`);
+    });
+
+    const cx = left + candidate.center.x * contentW;
+    const cy = top + candidate.center.y * contentH;
+    const label = document.createElementNS(ns, 'text');
+    label.setAttribute('x', String(cx)); label.setAttribute('y', String(cy));
+    label.setAttribute('class', `sheet-candidate-label${selected ? ' selected' : ''}`);
+    label.textContent = `Phiếu ${index + 1}`;
+    svg.appendChild(label);
+  });
+  svg.classList.toggle('visible', cameraCandidates.length > 0 && !!cameraStream);
+}
+
+function selectCameraCandidate(index) {
+  const candidate = cameraCandidates[index];
+  if (!candidate) return;
+  selectedCameraCandidateCenter = { x: candidate.center.x, y: candidate.center.y, corners: candidate.corners.map(p => ({ x: p.x, y: p.y })) };
+  latestCameraCandidate = null;
+  autoLocked = false;
+  stableSince = 0;
+  badQualityFrames = 0;
+  resetHTKStability();
+  renderSheetCandidateOverlay();
+  toast(`Đã chọn Phiếu ${index + 1}. Giữ phiếu yên để camera xác nhận đủ 4 góc.`);
 }
 
 function layoutCameraGuide() {
@@ -1424,10 +2385,10 @@ function layoutCameraGuide() {
   video.style.objectPosition = 'center center';
 
   const formType = getActiveFormType();
-  const sheetRatio = formType === 'BGD-HTK' ? (2048 / 2924) : (1863 / 2705);
+  const sheetRatio = isHTKFormType(formType) ? (2048 / 2924) : (1863 / 2705);
   // HTK's outer fiducials are nearer to the paper edge than TVL's. Keep this
   // visual guide in sync with the worker's profile-specific target geometry.
-  const guideScale = formType === 'BGD-HTK' ? 0.98 : 0.90;
+  const guideScale = isHTKFormType(formType) ? 0.98 : 0.90;
   const guideW = Math.min(contentW * guideScale, contentH * guideScale * sheetRatio);
   const guideH = guideW / sheetRatio;
   guide.style.width = `${guideW}px`;
@@ -1439,6 +2400,7 @@ function layoutCameraGuide() {
   guide.style.top = `${contentTop + (contentH - guideH) / 2}px`;
 
   $('cameraSubline').textContent = `${FORM_TYPES[formType] || 'Phiếu đang chọn'} · nguồn camera nguyên bản ${video.videoWidth}×${video.videoHeight} · không xoay`;
+  renderSheetCandidateOverlay();
 }
 
 async function startCamera() {
@@ -1460,6 +2422,11 @@ async function startCamera() {
     if (!cameraVideo.videoWidth || !cameraVideo.videoHeight) {
       await new Promise(resolve => cameraVideo.addEventListener('loadedmetadata', resolve, { once: true }));
     }
+    selectedCameraCandidateCenter = null;
+    latestCameraCandidate = null;
+    cameraCandidates = [];
+    updateScanGroupDisplay();
+    setScanGroupControlsLocked(true);
     document.body.classList.add('camera-live');
     layoutCameraGuide();
     $('cameraSubline').textContent = `Đang nhận dạng theo ${FORM_TYPES[getActiveFormType()]} · nguồn camera nguyên bản ${cameraVideo.videoWidth}×${cameraVideo.videoHeight} · không xoay`;
@@ -1468,6 +2435,7 @@ async function startCamera() {
     $('captureBtn').disabled = true;
     try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); await audioCtx.resume(); } catch (_) {}
     autoLocked = false; stableSince = 0; badQualityFrames = 0;
+    cameraPostScanReadyAt = 0; autoCaptureBlockedUntil = 0;
     resetHTKStability();
     clearTimeout(qualityTimer);
     pollCameraQuality();
@@ -1480,60 +2448,55 @@ async function startCamera() {
 
 async function pollCameraQuality() {
   if (!cameraStream || !$('cameraVideo').videoWidth) return;
-  if (qualityBusy || scanBusy) { qualityTimer = setTimeout(pollCameraQuality, 650); return; }
+  if (qualityBusy || scanBusy) { qualityTimer = setTimeout(pollCameraQuality, 90); return; }
   qualityBusy = true;
   try {
     const bitmap = await createImageBitmap($('cameraVideo'));
-    const qualityFormType = getActiveFormType();
-    const result = await askWorker('quality', bitmap, { formType: qualityFormType });
+    const formType = getActiveFormType();
+    const result = await askWorker('quality', bitmap, { formType,
+      ...(selectedCameraCandidateCenter ? { selectedCenter: selectedCameraCandidateCenter } : {}) });
 
-    if (qualityFormType === 'BGD-HTK') {
-      // HTK-specific gate: the worker requires any >=3 of 4 corners. One
-      // consecutive-frame comparison rejects visible movement; no 2-second
-      // timer and no 3-check counter are used.
-      const gate = updateHTKStabilityGate(result);
-      const displayResult = { ...result, ok: gate.ready, reason: gate.reason || result.reason };
-      updateQualityUI(displayResult);
-      if (gate.ready) {
-        badQualityFrames = 0;
-        const autoEnabled = $('autoMode').checked;
-        if (autoEnabled && !autoLocked && !scanBusy) {
-          autoLocked = true;
-          await captureAndScan(true);
-        }
-      } else {
-        stableSince = 0;
-        // A geometrically valid sheet may be waiting for one frame-pair
-        // comparison. Do not unlock a completed scan for this transient state.
-        if (!result.ok) {
-          badQualityFrames++;
-          if (autoLocked && badQualityFrames >= 2) autoLocked = false;
-        } else {
-          badQualityFrames = 0;
-        }
+    const gate = updateHTKStabilityGate(result);
+    const now = Date.now();
+    const cooldownRemaining = Math.max(0, cameraPostScanReadyAt - now);
+    const retryRemaining = Math.max(0, autoCaptureBlockedUntil - now);
+
+    // The post-scan lock is time-only. It never waits for the previous sheet
+    // to disappear, and the same camera view can be evaluated again after 5 s.
+    if (cameraPostScanReadyAt && cooldownRemaining === 0) {
+      cameraPostScanReadyAt = 0;
+      autoLocked = false;
+      stableSince = 0;
+    }
+
+    let displayResult;
+    if (cooldownRemaining > 0) {
+      displayResult = { ...result, ok: false, reason: `Đã chấm xong · tạm khóa chụp ${Math.ceil(cooldownRemaining / 1000)} giây` };
+    } else if (retryRemaining > 0) {
+      displayResult = { ...result, ok: false, reason: `Ảnh vừa chụp chưa đạt · thử lại sau ${Math.ceil(retryRemaining / 1000)} giây` };
+    } else {
+      displayResult = { ...result, ok: gate.ready, reason: gate.reason || result.reason };
+    }
+    updateQualityUI(displayResult);
+
+    if (cooldownRemaining > 0 || retryRemaining > 0) {
+      $('captureBtn').disabled = true;
+    } else if (gate.ready) {
+      badQualityFrames = 0;
+      if ($('autoMode').checked && !autoLocked && !scanBusy) {
+        autoLocked = true;
+        await captureAndScan(true);
       }
     } else {
-      // Keep BGD-TVL's original quality and 1.25-second auto-capture path.
-      updateQualityUI(result);
-      if (result.ok) {
-        badQualityFrames = 0;
-        if (!stableSince) stableSince = Date.now();
-        const autoEnabled = $('autoMode').checked;
-        if (autoEnabled && !autoLocked && Date.now() - stableSince > 1250 && !scanBusy) {
-          autoLocked = true;
-          await captureAndScan(true);
-        }
-      } else {
-        stableSince = 0;
-        badQualityFrames++;
-        if (autoLocked && badQualityFrames >= 2) autoLocked = false;
-      }
+      stableSince = 0;
+      badQualityFrames++;
+      if (badQualityFrames >= 2 && autoLocked) autoLocked = false;
     }
   } catch (err) {
     console.warn('Quality loop:', err);
   } finally {
     qualityBusy = false;
-    if (cameraStream) qualityTimer = setTimeout(pollCameraQuality, 700);
+    if (cameraStream) qualityTimer = setTimeout(pollCameraQuality, CAMERA_QUALITY_INTERVAL_MS);
   }
 }
 
@@ -1541,9 +2504,15 @@ function stopCamera() {
   clearTimeout(qualityTimer);
   if (cameraStream) cameraStream.getTracks().forEach(t => t.stop());
   cameraStream = null;
+  cameraCandidates = []; selectedCameraCandidateCenter = null; latestCameraCandidate = null;
+  $('sheetCandidateOverlay')?.classList.remove('visible');
+  if ($('sheetCandidateOverlay')) $('sheetCandidateOverlay').innerHTML = '';
   resetHTKStability();
+  cameraPostScanReadyAt = 0; autoCaptureBlockedUntil = 0;
   hideCameraResultBanner();
   document.body.classList.remove('camera-live');
+  setScanGroupControlsLocked(false);
+  updateScanGroupDisplay();
   const video = $('cameraVideo');
   video.pause();
   video.srcObject = null;
@@ -1559,10 +2528,15 @@ function stopCamera() {
 
 async function captureAndScan(fromAuto = false) {
   if (!cameraStream || scanBusy) return;
-  if (getActiveFormType() === 'BGD-HTK' && !htkStableReady) {
-    toast('Camera đang đối chiếu hai khung hình BGD-HTK. Hãy giữ phiếu yên trong lúc nhận dạng.');
+  const cooldownRemaining = Math.max(0, cameraPostScanReadyAt - Date.now());
+  const retryRemaining = Math.max(0, autoCaptureBlockedUntil - Date.now());
+  if (cooldownRemaining > 0) { toast(`Camera tạm khóa · vui lòng chờ ${Math.ceil(cooldownRemaining / 1000)} giây.`); return; }
+  if (retryRemaining > 0) { toast(`Vui lòng chờ ${Math.ceil(retryRemaining / 1000)} giây rồi thử lại.`); return; }
+  if (!cameraStableReady) {
+    toast('Phiếu chưa ổn định đủ 2/3 lần kiểm tra trong ít nhất 800 ms. Hãy giữ máy và phiếu yên thêm một chút.');
     return;
   }
+  rememberScanGroupValue();
   const video = $('cameraVideo');
   const canvas = $('cameraCanvas');
   // Copy the native video pixels 1:1. No rotate, flip, crop or portrait canvas.
@@ -1571,15 +2545,72 @@ async function captureAndScan(fromAuto = false) {
   const ctx = canvas.getContext('2d', { alpha: false });
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-  const bitmap = await createImageBitmap(canvas);
   const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.94));
-  if (!blob) { bitmap.close?.(); toast('Không tạo được ảnh từ camera.'); return; }
+  if (!blob) { toast('Không tạo được ảnh từ camera.'); return; }
+  const candidateForScan = latestCameraCandidate?.corners?.length === 4
+    ? { corners: latestCameraCandidate.corners.map(point => ({ x: point.x, y: point.y })) } : null;
+  if (!candidateForScan) { toast('Chưa xác nhận được đủ 4 góc của phiếu. Chọn phiếu hoặc căn chỉnh lại.'); return; }
+
+  const selectedCenter = {
+    x: latestCameraCandidate.center?.x ?? candidateForScan.corners.reduce((sum, point) => sum + point.x, 0) / 4,
+    y: latestCameraCandidate.center?.y ?? candidateForScan.corners.reduce((sum, point) => sum + point.y, 0) / 4,
+    corners: candidateForScan.corners
+  };
+  const qualityBitmap = await createImageBitmap(canvas);
+  const finalQuality = await askWorker('captureQuality', qualityBitmap, {
+    formType: getActiveFormType(), selectedCenter
+  });
+  const finalGuideFit = getGuideCornerContainment(finalQuality.selectedCandidate);
+  if (!finalQuality.ok || finalGuideFit.count < 3) {
+    const finalReason = !finalQuality.ok
+      ? (finalQuality.reason || 'Ảnh chụp chưa đạt chất lượng')
+      : `Chỉ có ${finalGuideFit.count}/4 ô vuông góc nằm trong vùng căn chỉnh · cần ít nhất 3/4. Hãy đặt phiếu đúng khung.`;
+    autoLocked = false;
+    autoCaptureBlockedUntil = Date.now() + 1200;
+    resetHTKStability();
+    $('captureBtn').disabled = true;
+    $('qualityStatus').classList.remove('good');
+    $('qualityStatus').innerHTML = `<span class="status-dot"></span><span>${escapeHtml(finalReason)}</span>`;
+    $('sharpnessQuality').textContent = `${finalQuality.sharpness || 0} · ảnh chụp cuối`;
+    toast(finalReason, 4200);
+    return;
+  }
+
+  const bitmap = await createImageBitmap(canvas);
+  selectedCameraCandidateCenter = null;
+  latestCameraCandidate = null;
+  cameraCandidates = [];
+  renderSheetCandidateOverlay();
   $('captureBtn').disabled = true;
-  if (fromAuto) $('qualityStatus').innerHTML = '<span class="status-dot"></span><span>Đã nhận phiếu · đang chấm…</span>';
-  await processPhoto(bitmap, blob, `camera_${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`, { orientation: 0 });
+  if (fromAuto) $('qualityStatus').innerHTML = '<span class="status-dot"></span><span>Ảnh chụp đạt chất lượng · đang chấm…</span>';
+  lastCameraIdentityRejected = false;
+  const scannedRecord = await processPhoto(bitmap, blob, `camera_${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`, {
+    orientation: 0, selectedCandidate: candidateForScan, cameraCapture: true,
+    readSbd: $('scanSbdMode')?.checked !== false
+  });
   autoLocked = true;
   stableSince = 0;
   resetHTKStability();
+  if (lastCameraIdentityRejected) {
+    // Do not immediately repeat the same failed identity scan. A manual retry
+    // remains possible; automatic mode unlocks after the sheet is moved/reacquired.
+    autoLocked = true;
+    badQualityFrames = 0;
+    autoCaptureBlockedUntil = 0;
+    $('captureBtn').disabled = true;
+    return;
+  }
+  if (scannedRecord) {
+    cameraPostScanReadyAt = Date.now() + CAMERA_POST_SCAN_COOLDOWN_MS;
+    autoCaptureBlockedUntil = 0;
+    autoLocked = true;
+    $('captureBtn').disabled = true;
+    $('qualityStatus').classList.add('good');
+    $('qualityStatus').innerHTML = '<span class="status-dot"></span><span>Đã chấm xong · tạm khóa chụp 5 giây</span>';
+  } else {
+    autoLocked = false;
+    autoCaptureBlockedUntil = Date.now() + 1400;
+  }
 }
 
 async function processImageFiles(fileList, replaceAll = false) {
@@ -1658,46 +2689,116 @@ function sessionName(sessionId) {
   return sessions.find(s => s.id === sessionId)?.name || 'Phiên cũ';
 }
 
+function getSelectedResultSessionId() {
+  return String($('resultSessionSelect')?.value || '');
+}
+
+function getSelectedResultGroup() {
+  const raw = String($('resultGroupSelect')?.value || '__all__');
+  if (raw === '__all__' || raw === '__unassigned__') return { mode: raw, field: '', value: '' };
+  const divider = raw.indexOf('|');
+  if (divider < 0) return { mode: '__all__', field: '', value: '' };
+  let value = raw.slice(divider + 1);
+  try { value = decodeURIComponent(value); } catch (_) {}
+  return { mode: 'group', field: raw.slice(0, divider), value };
+}
+
+function getRecordGroupValue(record, field, rosterBySbd = null) {
+  const sessionRoster = rosterBySbd || new Map(getSessionRosterEntries(getRecordSession(record)).map(item => [item.sbd, item]));
+  const rosterValue = String(sessionRoster.get(normalizeSbd(record?.sbd))?.[field] || '').trim();
+  if (rosterValue) return rosterValue;
+  return String(record?.[field] || '').trim();
+}
+
+function getSessionGroupOptions(sessionId) {
+  const session = sessions.find(item => item.id === sessionId);
+  const roster = getSessionRosterEntries(session);
+  const rosterBySbd = new Map(roster.map(item => [item.sbd, item]));
+  const sessionRecords = records.filter(record => record.sessionId === sessionId);
+  const rooms = new Set();
+  const classes = new Set();
+  const recordsBySbd = new Map(sessionRecords.map(record => [normalizeSbd(record.sbd), record]));
+  let hasUngrouped = false;
+  roster.forEach(student => {
+    const linkedRecord = recordsBySbd.get(student.sbd);
+    const room = String(student.room || linkedRecord?.room || '').trim();
+    const className = String(student.className || linkedRecord?.className || '').trim();
+    if (room) rooms.add(room);
+    if (className) classes.add(className);
+    if (!room && !className) hasUngrouped = true;
+  });
+  sessionRecords.forEach(record => {
+    const room = getRecordGroupValue(record, 'room', rosterBySbd);
+    const className = getRecordGroupValue(record, 'className', rosterBySbd);
+    if (room) rooms.add(room);
+    if (className) classes.add(className);
+    if (!rosterBySbd.has(normalizeSbd(record.sbd)) && !room && !className) hasUngrouped = true;
+  });
+  const sortVi = (a, b) => a.localeCompare(b, 'vi', { numeric: true, sensitivity: 'base' });
+  return { rooms: [...rooms].sort(sortVi), classes: [...classes].sort(sortVi), hasUngrouped };
+}
+
 function refreshScopeChoices() {
-  const modeEl = $('resultScopeMode'), valueEl = $('resultScopeValue');
-  if (!modeEl || !valueEl) return;
-  const mode = modeEl.value || 'all';
-  const oldValue = valueEl.value || '__all__';
-  let values = [];
-  if (mode === 'session') values = sessions.map(s => ({ value: s.id, label: `${s.name} · ${s.subject}` }));
-  else if (mode === 'subject') values = [...new Set(records.map(r => r.subject || getRecordSession(r)?.subject || '—'))].sort((a, b) => a.localeCompare(b, 'vi')).map(v => ({ value: v, label: v }));
-  else {
-    const field = mode === 'room' ? 'room' : mode === 'class' ? 'className' : '';
-    if (field) values = [...new Set(records.map(r => String(r[field] || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'vi')).map(v => ({ value: v, label: v }));
+  const sessionEl = $('resultSessionSelect');
+  const groupEl = $('resultGroupSelect');
+  if (!sessionEl || !groupEl) return;
+
+  const previousSession = sessionEl.value;
+  const sessionOptions = sessions.map(session => ({ value: session.id, label: `${session.name} · ${session.subject}` }));
+  const selectedSession = sessionOptions.some(option => option.value === previousSession)
+    ? previousSession
+    : (sessionOptions.some(option => option.value === activeSessionId) ? activeSessionId : (sessionOptions[0]?.value || ''));
+
+  sessionEl.innerHTML = '<option value="">Chọn phiên làm việc</option>' +
+    sessionOptions.map(option => `<option value="${escapeHtml(option.value)}">${escapeHtml(option.label)}</option>`).join('');
+  sessionEl.value = selectedSession;
+
+  const previousGroup = groupEl.value || '__all__';
+  if (!selectedSession) {
+    groupEl.innerHTML = '<option value="__all__">Tất cả phòng/lớp trong phiên</option>';
+    groupEl.value = '__all__';
+    groupEl.disabled = true;
+    return;
   }
-  const allLabel = mode === 'session' ? 'Tất cả phiên' : mode === 'subject' ? 'Tất cả môn' : mode === 'room' ? 'Tất cả phòng' : mode === 'class' ? 'Tất cả lớp' : 'Tất cả';
-  valueEl.innerHTML = `<option value="__all__">${allLabel}</option>` + values.map(v => `<option value="${escapeHtml(v.value)}">${escapeHtml(v.label)}</option>`).join('');
-  valueEl.disabled = mode === 'all' || values.length === 0;
-  valueEl.value = values.some(v => v.value === oldValue) ? oldValue : '__all__';
+
+  const choices = getSessionGroupOptions(selectedSession);
+  let optionsHtml = '<option value="__all__">Tất cả phòng/lớp trong phiên</option>';
+  if (choices.rooms.length) optionsHtml += `<optgroup label="PHÒNG THI">${choices.rooms.map(value => `<option value="room|${encodeURIComponent(value)}">Phòng ${escapeHtml(value)}</option>`).join('')}</optgroup>`;
+  if (choices.classes.length) optionsHtml += `<optgroup label="LỚP">${choices.classes.map(value => `<option value="className|${encodeURIComponent(value)}">Lớp ${escapeHtml(value)}</option>`).join('')}</optgroup>`;
+  if (choices.hasUngrouped) optionsHtml += '<optgroup label="KHÁC"><option value="__unassigned__">Chưa phân phòng/lớp</option></optgroup>';
+  groupEl.innerHTML = optionsHtml;
+  const validValues = ['__all__', ...(choices.hasUngrouped ? ['__unassigned__'] : []), ...choices.rooms.map(value => `room|${encodeURIComponent(value)}`), ...choices.classes.map(value => `className|${encodeURIComponent(value)}`)];
+  groupEl.value = validValues.includes(previousGroup) ? previousGroup : '__all__';
+  groupEl.disabled = false;
+}
+
+function recordMatchesSelectedGroup(record, selection, rosterBySbd = null) {
+  if (selection.mode === '__all__') return true;
+  const room = getRecordGroupValue(record, 'room', rosterBySbd);
+  const className = getRecordGroupValue(record, 'className', rosterBySbd);
+  if (selection.mode === '__unassigned__') return !room && !className;
+  return String(getRecordGroupValue(record, selection.field, rosterBySbd)) === selection.value;
 }
 
 function getScopedRecords() {
-  const mode = $('resultScopeMode')?.value || 'all';
-  const value = $('resultScopeValue')?.value || '__all__';
-  if (mode === 'all') return records;
-  if (value === '__all__') {
-    if (mode === 'room') return records.filter(r => String(r.room || '').trim());
-    if (mode === 'class') return records.filter(r => String(r.className || '').trim());
-    return records;
-  }
-  if (mode === 'session') return records.filter(r => r.sessionId === value);
-  if (mode === 'subject') return records.filter(r => (r.subject || getRecordSession(r)?.subject) === value);
-  const field = mode === 'room' ? 'room' : 'className';
-  return records.filter(r => String(r[field] || '').trim() === value);
+  const sessionId = getSelectedResultSessionId();
+  if (!sessionId) return [];
+  const selection = getSelectedResultGroup();
+  const session = sessions.find(item => item.id === sessionId);
+  const rosterBySbd = new Map(getSessionRosterEntries(session).map(item => [item.sbd, item]));
+  return records.filter(record => record.sessionId === sessionId && recordMatchesSelectedGroup(record, selection, rosterBySbd));
 }
 
 function currentScopeLabel() {
-  const mode = $('resultScopeMode')?.value || 'all';
-  const value = $('resultScopeValue')?.value || '__all__';
-  if (value !== '__all__') return `${normalizeText(mode)}_${normalizeText(value)}`;
-  return ({ all: 'tat_ca', session: 'tat_ca_phien', subject: 'tat_ca_mon', room: 'tat_ca_phong', class: 'tat_ca_lop' })[mode] || 'tat_ca';
+  const sessionId = getSelectedResultSessionId();
+  const session = sessions.find(item => item.id === sessionId);
+  const group = getSelectedResultGroup();
+  const sessionPart = normalizeText(session?.name || 'phien');
+  let groupPart = 'tat_ca_phong_lop';
+  if (group.mode === '__unassigned__') groupPart = 'chua_phan_phong_lop';
+  else if (group.mode === 'group') groupPart = `${group.field === 'room' ? 'phong' : 'lop'}_${normalizeText(group.value)}`;
+  return `${sessionPart}_${groupPart}`;
 }
-
 function updateResultsUI() {
   refreshScopeChoices();
   const scoped = getScopedRecords();
@@ -1705,8 +2806,8 @@ function updateResultsUI() {
   const filtered = scoped.filter(r => !search
     || normalizeText(r.sbd).includes(search)
     || normalizeText(r.examCode).includes(search)
-    || normalizeText(r.room).includes(search)
-    || normalizeText(r.className).includes(search)
+    || normalizeText(getRecordGroupValue(r, 'room')).includes(search)
+    || normalizeText(getRecordGroupValue(r, 'className')).includes(search)
     || normalizeText(r.subject || '').includes(search)
     || normalizeText(sessionName(r.sessionId)).includes(search));
   $('resultsBody').innerHTML = filtered.length ? filtered.map((r) => {
@@ -1850,7 +2951,6 @@ async function saveEditedRecord() {
   document.querySelectorAll('[data-edit-p3]').forEach(el => { record.p3[Number(el.dataset.editP3)] = el.value.trim(); });
   record.manualEdited = true;
   record.scanValid = true;
-  record.sheetSignature = buildSheetSignature(record);
   record.baseWarnings = (record.baseWarnings || []).filter(w => !/cần xác nhận lại|cần xác nhận Đúng\/Sai|cần xác nhận đáp án ngắn|Số báo danh|Mã đề|Phần I câu|Phần II câu|Phần III câu/.test(w));
   recalculateAll();
   try {
@@ -1867,13 +2967,34 @@ async function saveEditedRecord() {
   closeEdit(); toast('Đã lưu chỉnh sửa và tính lại điểm.');
 }
 
+function getRecordExceptionSummary(record) {
+  const session = getRecordSession(record);
+  const code = normalizeCode(record.examCode);
+  const ex = normalizeCodeExceptions(session?.scoringExceptions?.[code]);
+  const parts = [];
+  for (const [q, item] of Object.entries(ex.p1)) {
+    const n = Number(q) + 1;
+    if (item.mode === 'full') parts.push(`P.I C${n}: toàn bộ điểm`);
+    else if (item.mode === 'multi') parts.push(`P.I C${n}: chấp nhận ${item.accepted.join('/')}`);
+  }
+  for (const [q, item] of Object.entries(ex.p2)) {
+    const n = Number(q) + 1;
+    if (item.mode === 'full') parts.push(`P.II C${n}: toàn bộ điểm`);
+    else for (const j of item.alwaysCorrectItems || []) parts.push(`P.II C${n}${'abcd'[j]}: luôn tính đúng`);
+  }
+  for (const q of Object.keys(ex.p3)) parts.push(`P.III C${Number(q) + 1}: toàn bộ điểm`);
+  return parts.join('; ');
+}
+
 function workbookRows(sourceRecords = getScopedRecords()) {
-  const summary = [['STT', 'Phien lam viec', 'Mon thi', 'Loai phieu', 'Phong', 'Lop', 'So bao danh', 'Ma de', 'Phan I dung', 'Diem Phan I', 'Diem Phan II', 'Huong_Phan_II', 'Phan III dung', 'Diem Phan III', 'Tong diem', 'Diem toi da', 'Trang thai', 'Ghi chu']];
+  const summary = [['STT', 'Phien lam viec', 'Mon thi', 'Loai phieu', 'Phong', 'Lop', 'So bao danh', 'Ma de', 'Phan I dung', 'Diem Phan I', 'Diem Phan II', 'Huong_Phan_II', 'Phan III dung', 'Diem Phan III', 'Tong diem', 'Diem toi da', 'Trang thai', 'Canh bao SBD', 'Ghi chu', 'Ngoai le cham diem']];
   sourceRecords.forEach((r, i) => summary.push([
-    i + 1, sessionName(r.sessionId), r.subject || getRecordSession(r)?.subject || '', FORM_TYPES[r.formType || getRecordSession(r)?.formType || 'BGD-TVL'], r.room || '', r.className || '', r.sbd || '', r.examCode || '',
+    i + 1, sessionName(r.sessionId), r.subject || getRecordSession(r)?.subject || '', FORM_TYPES[r.formType || getRecordSession(r)?.formType || 'BGD-TVL'], getRecordGroupValue(r, 'room'), getRecordGroupValue(r, 'className'), r.sbd || '', r.examCode || '',
     `${r.p1Correct ?? 0}/${r.p1Available ?? 0}`, r.p1Score ?? '', r.p2Score ?? '', r.p2Direction || '',
     `${r.p3Correct ?? 0}/${r.p3Available ?? 0}`, r.p3Score ?? '', r.score ?? '', r.maxScore ?? '',
-    r.needsReview ? reviewStatusLabel(r) : (r.score == null ? 'Chua tinh' : 'Da cham'), (r.warnings || []).join(' | ')
+    r.needsReview ? reviewStatusLabel(r) : (r.score == null ? 'Chua tinh' : 'Da cham'),
+    (r.sbd && getRecordRosterSbdSet(r).size && !getRecordRosterSbdSet(r).has(normalizeSbd(r.sbd))) ? 'SBD không có trong danh sách' : '',
+    (r.warnings || []).join(' | '), getRecordExceptionSummary(r)
   ]));
   const maxP1 = Math.max(0, ...sourceRecords.map(r => getRecordConfig(r).p1));
   const maxP2 = Math.max(0, ...sourceRecords.map(r => getRecordConfig(r).p2));
@@ -1881,22 +3002,25 @@ function workbookRows(sourceRecords = getScopedRecords()) {
   const detailHeader = ['STT', 'Phien', 'Mon', 'LoaiPhieu', 'Phong', 'Lop', 'SBD', 'MaDe',
     ...Array.from({ length: maxP1 }, (_, i) => `P1_${i + 1}`),
     ...Array.from({ length: maxP2 }, (_, i) => ['a','b','c','d'].map(x => `P2_${i + 1}${x}`)).flat(),
-    ...Array.from({ length: maxP3 }, (_, i) => [`P3_${i + 1}_Cot1`, `P3_${i + 1}_Cot2`, `P3_${i + 1}_Cot3`, `P3_${i + 1}_Cot4`, `P3_${i + 1}_DauAm`, `P3_${i + 1}_ViTriPhay`, `P3_${i + 1}_DaDoc`, `P3_${i + 1}_DuDoan`, `P3_${i + 1}_DapAn`, `P3_${i + 1}_KetQua`]).flat(), 'Ghi chu'];
+    ...Array.from({ length: maxP3 }, (_, i) => [`P3_${i + 1}_Cot1`, `P3_${i + 1}_Cot2`, `P3_${i + 1}_Cot3`, `P3_${i + 1}_Cot4`, `P3_${i + 1}_DauAm`, `P3_${i + 1}_ViTriPhay`, `P3_${i + 1}_DaDoc`, `P3_${i + 1}_DuDoan`, `P3_${i + 1}_DapAn`, `P3_${i + 1}_KetQua`]).flat(), 'Canh bao SBD', 'Ghi chu', 'Ngoai le cham diem'];
   const detail = [detailHeader];
   sourceRecords.forEach((r, i) => {
     const cfg = getRecordConfig(r);
-    const row = [i + 1, sessionName(r.sessionId), r.subject || cfg.subject, FORM_TYPES[r.formType || getRecordSession(r)?.formType || 'BGD-TVL'], r.room || '', r.className || '', r.sbd || '', r.examCode || ''];
+    const row = [i + 1, sessionName(r.sessionId), r.subject || cfg.subject, FORM_TYPES[r.formType || getRecordSession(r)?.formType || 'BGD-TVL'], getRecordGroupValue(r, 'room'), getRecordGroupValue(r, 'className'), r.sbd || '', r.examCode || ''];
     for (let q = 0; q < maxP1; q++) row.push(q < cfg.p1 ? (r.p1?.[q] || '') : '');
     for (let q = 0; q < maxP2; q++) for (let j = 0; j < 4; j++) row.push(q < cfg.p2 && r.p2?.[q]?.[j] != null ? (r.p2[q][j] ? 'D' : 'S') : '');
     for (let q = 0; q < maxP3; q++) {
       if (q >= cfg.p3) { row.push(...Array(10).fill('')); continue; }
       const detailP3 = r.p3Details?.[q];
-      const statusLabel = detailP3?.result === 'CORRECT' ? 'Dung' : detailP3?.result === 'WRONG' ? 'Sai' : detailP3?.result === 'NO_READ' ? 'Chua doc' : 'Chua nhap dap an';
+      const statusLabel = detailP3?.result === 'EXEMPT_FULL' ? 'Mien diem - toan bo diem' : detailP3?.result === 'CORRECT' ? 'Dung' : detailP3?.result === 'WRONG' ? 'Sai' : detailP3?.result === 'NO_READ' ? 'Chua doc' : 'Chua nhap dap an';
       const p3Meta = r.p3Meta?.[q] || {};
       const cols = p3Meta.tokensByColumn || p3Meta.digitsByColumn || [];
       row.push(cols[0] ?? '', cols[1] ?? '', cols[2] ?? '', cols[3] ?? '', p3Meta.signSelected ? '-' : '', p3Meta.decimalPosition ?? '', r.p3?.[q] || '', p3Meta.candidateAnswer || '', detailP3?.expectedRaw || '', statusLabel);
     }
+    const rosterSet = getRecordRosterSbdSet(r);
+    row.push((r.sbd && rosterSet.size && !rosterSet.has(normalizeSbd(r.sbd))) ? 'SBD không có trong danh sách' : '');
     row.push((r.warnings || []).join(' | '));
+    row.push(getRecordExceptionSummary(r));
     detail.push(row);
   });
   return { summary, detail };
@@ -1909,12 +3033,169 @@ function exportExcel() {
   const wb = XLSX.utils.book_new();
   const rows = workbookRows(exportRecords);
   const ws1 = XLSX.utils.aoa_to_sheet(rows.summary);
-  ws1['!cols'] = [6, 28, 22, 18, 12, 12, 16, 10, 14, 13, 13, 24, 14, 13, 12, 13, 16, 58].map(wch => ({ wch }));
+  ws1['!cols'] = [6, 28, 22, 18, 12, 12, 16, 10, 14, 13, 13, 24, 14, 13, 12, 13, 16, 28, 58, 58].map(wch => ({ wch }));
   XLSX.utils.book_append_sheet(wb, ws1, 'Bang diem');
   const ws2 = XLSX.utils.aoa_to_sheet(rows.detail);
   ws2['!cols'] = rows.detail[0].map(() => ({ wch: 12 }));
   XLSX.utils.book_append_sheet(wb, ws2, 'Chi tiet dap an');
   XLSX.writeFile(wb, `Bang_diem_${currentScopeLabel()}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+}
+
+function resolveRosterReportContext(scopedRecords = getScopedRecords()) {
+  const sessionId = getSelectedResultSessionId();
+  const session = sessions.find(item => item.id === sessionId) || null;
+  if (!session) throw new Error('Hãy chọn phiên làm việc trước khi xuất kết quả.');
+  const allSessionRecords = records.filter(record => record.sessionId === session.id);
+  const allRoster = getSessionRosterEntries(session);
+  if (!allRoster.length) throw new Error('Phiên này chưa có danh sách Họ và tên, SBD. Hãy nạp danh sách tại Bước 1.');
+
+  const selection = getSelectedResultGroup();
+  const allRosterBySbd = new Map(allRoster.map(student => [student.sbd, student]));
+  const sessionRecords = allSessionRecords.filter(record => recordMatchesSelectedGroup(record, selection, allRosterBySbd));
+  const recordBySbd = new Map();
+  sessionRecords.forEach((record, index) => {
+    const sbd = normalizeSbd(record.sbd);
+    if (!sbd) return;
+    const previous = recordBySbd.get(sbd);
+    if (!previous || index >= previous.index) recordBySbd.set(sbd, { record, index });
+  });
+
+  const roster = allRoster.filter(student => {
+    if (selection.mode === '__all__') return true;
+    const linkedRecord = recordBySbd.get(student.sbd)?.record || allSessionRecords.find(record => normalizeSbd(record.sbd) === student.sbd) || null;
+    const room = String(student.room || linkedRecord?.room || '').trim();
+    const className = String(student.className || linkedRecord?.className || '').trim();
+    if (selection.mode === '__unassigned__') return !room && !className;
+    const field = selection.field;
+    return String(student[field] || linkedRecord?.[field] || '').trim() === selection.value;
+  });
+  if (!roster.length) throw new Error('Không có học sinh trong danh sách thuộc phòng/lớp đang chọn.');
+
+  const cfg = session.config || getRecordConfig(sessionRecords[0] || {});
+  const point1 = Number(cfg.p1Point ?? 0.25);
+  const point2 = Number(cfg.p2Point ?? 1);
+  const point3 = Number(cfg.p3Point ?? 0.25);
+  const maxP1 = Number(cfg.p1 || 0) * point1;
+  const maxP2 = Number(cfg.p2 || 0) * point2;
+  const maxP3 = Number(cfg.p3 || 0) * point3;
+  const maxTotal = maxP1 + maxP2 + maxP3;
+  const rows = roster.map((student, index) => {
+    const record = recordBySbd.get(student.sbd)?.record || null;
+    const hasScore = !!record && record.score != null && Number.isFinite(Number(record.score));
+    const needsMark = !!record && (!!record.needsReview || !!record.warnings?.length);
+    return {
+      stt: index + 1, student, record,
+      examCode: record?.examCode || '',
+      p1: hasScore && Number.isFinite(Number(record.p1Score)) ? Number(record.p1Score) : null,
+      p2: hasScore && Number.isFinite(Number(record.p2Score)) ? Number(record.p2Score) : null,
+      p3: hasScore && Number.isFinite(Number(record.p3Score)) ? Number(record.p3Score) : null,
+      total: hasScore ? Number(record.score) : null,
+      marked: needsMark || !!student.note,
+      notes: [
+        ...(!record ? ['Chưa có phiếu trong phạm vi xuất'] : []),
+        ...(record?.needsReview ? [reviewStatusLabel(record)] : []),
+        ...(record?.warnings || []),
+        ...(student.note ? [student.note] : [])
+      ]
+    };
+  });
+
+  const roomValues = [...new Set([
+    ...roster.map(student => String(student.room || recordBySbd.get(student.sbd)?.record?.room || '').trim()),
+    ...sessionRecords.map(record => String(record.room || '').trim())
+  ].filter(Boolean))];
+  const classValues = [...new Set([
+    ...roster.map(student => String(student.className || recordBySbd.get(student.sbd)?.record?.className || '').trim()),
+    ...sessionRecords.map(record => String(record.className || '').trim())
+  ].filter(Boolean))];
+  let groupLabel = 'Tất cả phòng/lớp trong phiên';
+  if (selection.mode === '__unassigned__') groupLabel = 'Chưa phân phòng/lớp';
+  else if (selection.mode === 'group') groupLabel = selection.field === 'room' ? `Phòng thi ${selection.value}` : `Lớp ${selection.value}`;
+
+  const subject = session.subject || cfg.subject || 'Môn học';
+  const gradeSource = `${session.name || ''} ${classValues.join(' ')}`;
+  const gradeMatch = gradeSource.match(/\b(?:lớp\s*)?(10|11|12)(?=[A-Z]?\d|\b)/i);
+  const grade = gradeMatch ? ` ${gradeMatch[1]}` : '';
+  return {
+    session, cfg, roster, rows, sessionRecords, subject, groupLabel,
+    schoolLine: 'TRƯỜNG THPT HUỲNH THÚC KHÁNG – TỔ TOÁN',
+    title: `BẢNG TỔNG HỢP ĐIỂM TRẮC NGHIỆM ${String(subject).toUpperCase()}${grade}`,
+    subtitle: session.name || `Kết quả môn ${subject}`,
+    maxP1, maxP2, maxP3, maxTotal,
+    point1, point2, point3
+  };
+}
+function reportNumber(value) {
+  if (value == null || value === '' || !Number.isFinite(Number(value))) return '';
+  return Number(value).toFixed(2).replace('.', ',');
+}
+
+function reportMetaLines(data) {
+  const lines = [];
+  data.rows.forEach(row => {
+    if (row.marked || !row.record) {
+      const reason = row.notes.filter(Boolean).join('; ') || 'Chưa có phiếu trong phạm vi xuất.';
+      lines.push(`SBD ${row.student.sbd}: ${reason}`);
+    }
+  });
+  const rosterSet = new Set(data.roster.map(student => student.sbd));
+  data.sessionRecords.forEach(record => {
+    const sbd = normalizeSbd(record.sbd);
+    if (sbd && !rosterSet.has(sbd)) lines.push(`SBD ${sbd}: có phiếu trong phạm vi xuất nhưng không có trong danh sách đã nạp.`);
+  });
+  return lines;
+}
+
+function exportExcelByRoster() {
+  if (!window.XLSX) { toast('Không tải được thư viện Excel.'); return; }
+  let data;
+  try { data = resolveRosterReportContext(getScopedRecords()); }
+  catch (error) { toast(error.message); return; }
+  const headers = [
+    'STT', 'Họ và tên', 'SBD', 'Lớp', 'Phòng', 'Mã đề',
+    `Phần I (${reportNumber(data.maxP1)} đ)`,
+    `Phần II (${reportNumber(data.maxP2)} đ)`,
+    `Phần III (${reportNumber(data.maxP3)} đ)`,
+    `Tổng (${reportNumber(data.maxTotal)} đ)`
+  ];
+  // The roster Excel report is a clean data sheet: keep contextual session/group
+  // metadata, but omit the school/report title rows used only by the PDF layout.
+  const rows = [
+    [data.subtitle],
+    [`${data.groupLabel} – ${data.rows.length} thí sinh – Điểm trắc nghiệm tối đa: ${reportNumber(data.maxTotal)}`],
+    [], headers
+  ];
+  data.rows.forEach(row => rows.push([
+    row.stt, row.student.name || '', row.student.sbd, row.student.className || row.record?.className || '', row.student.room || row.record?.room || '', row.examCode,
+    reportNumber(row.p1), reportNumber(row.p2), reportNumber(row.p3),
+    row.total == null ? '' : reportNumber(row.total)
+  ]));
+  rows.push([], [
+    `Cách tính: Phần I: ${reportNumber(data.point1)} đ/câu đúng. Phần II: mỗi câu đúng 1, 2, 3, 4 ý lần lượt ${reportNumber(0.1 * data.point2)}; ${reportNumber(0.25 * data.point2)}; ${reportNumber(0.5 * data.point2)}; ${reportNumber(data.point2)} đ. Phần III: ${reportNumber(data.point3)} đ/câu đúng.`
+  ]);
+  const notes = reportMetaLines(data);
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.aoa_to_sheet(rows);
+  ws['!cols'] = [
+    { wch: 7 }, { wch: 30 }, { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 10 },
+    { wch: 13 }, { wch: 13 }, { wch: 13 }, { wch: 13 }
+  ];
+  ws['!freeze'] = { xSplit: 0, ySplit: 4 };
+  ws['!merges'] = [0, 1].map(r => ({ s: { r, c: 0 }, e: { r, c: 9 } }));
+  ws['!autofilter'] = { ref: `A4:J${4 + data.rows.length}` };
+  XLSX.utils.book_append_sheet(wb, ws, 'Bang tong hop diem');
+  const guide = XLSX.utils.aoa_to_sheet([
+    ['GHI CHÚ'],
+    ['Bảng điểm được sắp xếp theo thứ tự Danh sách Họ và tên, SBD đã nạp tại Bước 1.'],
+    ['Tổng điểm trong sheet Bảng tổng hợp điểm chỉ hiển thị giá trị số; trạng thái rà soát và ghi chú được liệt kê tại sheet này.'],
+    ['Các thí sinh chưa có phiếu trong phạm vi xuất để trống điểm.'],
+    ['Công thức tính điểm được ghi ở cuối sheet Bảng tổng hợp điểm.'],
+    ...notes.map(line => [line])
+  ]);
+  guide['!cols'] = [{ wch: 120 }];
+  XLSX.utils.book_append_sheet(wb, guide, 'Ghi chu');
+  XLSX.writeFile(wb, `Bang_tong_hop_diem_${normalizeText(data.session.name)}_${currentScopeLabel()}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  toast(`Đã xuất bảng tổng hợp ${data.rows.length} thí sinh theo mẫu.`);
 }
 
 async function exportImages(mode = 'both') {
@@ -1932,7 +3213,7 @@ async function exportImages(mode = 'both') {
       const formType = record.formType || getRecordSession(record)?.formType || 'BGD-TVL';
       const formOriginal = folderOriginal.folder(formType);
       const formOverlay = folderOverlay.folder(formType);
-      const base = `${String(count + 1).padStart(4, '0')}_${formType}_SES-${normalizeText(sessionName(record.sessionId))}_M-${normalizeText(record.subject || '')}_P-${normalizeText(record.room || 'chua-gan')}_L-${normalizeText(record.className || 'chua-gan')}_SBD-${record.sbd || 'khong-ro'}_MD-${record.examCode || '????'}`;
+      const base = `${String(count + 1).padStart(4, '0')}_${formType}_SES-${normalizeText(sessionName(record.sessionId))}_M-${normalizeText(record.subject || '')}_P-${normalizeText(getRecordGroupValue(record, 'room') || 'chua-gan')}_L-${normalizeText(getRecordGroupValue(record, 'className') || 'chua-gan')}_SBD-${record.sbd || 'khong-ro'}_MD-${record.examCode || '????'}`;
       if ((mode === 'both' || mode === 'original') && item.original) formOriginal.file(`${base}.${extensionFor(item.original.type)}`, item.original);
       if (mode === 'both' || mode === 'overlay') {
         const sourceOverlay = item.overlay || item.warped || item.original;
@@ -1950,6 +3231,140 @@ async function exportImages(mode = 'both') {
     toast(`Đã đóng gói ${count} bộ ảnh theo phạm vi đang chọn.`);
   } catch (err) {
     console.error(err); toast('Không xuất được bộ ảnh: ' + err.message);
+  }
+}
+
+// Convert one already-marked score image to JPEG for direct embedding in PDF.
+// The source image and IndexedDB record are not modified by PDF export.
+async function imageBlobToPdfJpeg(sourceBlob, quality = 0.92) {
+  if (!sourceBlob) throw new Error('Ảnh phiếu trống.');
+  const bitmap = await createImageBitmap(sourceBlob);
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) throw new Error('Không tạo được vùng xử lý ảnh PDF.');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(bitmap, 0, 0);
+    const jpegBlob = await new Promise((resolve, reject) => {
+      canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('Không mã hóa được ảnh JPEG cho PDF.')), 'image/jpeg', quality);
+    });
+    if (jpegBlob.type !== 'image/jpeg') throw new Error('Trình duyệt không hỗ trợ mã hóa JPEG cho PDF.');
+    return {
+      width: bitmap.width,
+      height: bitmap.height,
+      bytes: new Uint8Array(await jpegBlob.arrayBuffer())
+    };
+  } finally {
+    bitmap.close?.();
+  }
+}
+
+// Build a standards-compliant PDF 1.4 with one JPEG image per A4 page.
+// JPEG streams are embedded directly (/DCTDecode), avoiding a PDF library and
+// keeping the app usable offline. All textual objects are ASCII-only.
+function buildMarkedImagesPdf(images) {
+  if (!Array.isArray(images) || !images.length) throw new Error('Không có ảnh để tạo PDF.');
+  const encoder = new TextEncoder();
+  const chunks = [];
+  let byteLength = 0;
+  const offsets = [0];
+  const push = value => {
+    const bytes = typeof value === 'string' ? encoder.encode(value) : value;
+    chunks.push(bytes);
+    byteLength += bytes.length;
+  };
+  push('%PDF-1.4\n%----\n');
+  const beginObject = (id, body) => {
+    offsets[id] = byteLength;
+    push(`${id} 0 obj\n${body}\nendobj\n`);
+  };
+  const beginStreamObject = (id, dictionary, bytes) => {
+    offsets[id] = byteLength;
+    push(`${id} 0 obj\n${dictionary.replace('__LENGTH__', String(bytes.length))}\nstream\n`);
+    push(bytes);
+    push('\nendstream\nendobj\n');
+  };
+
+  const pageWidth = 595.28;  // A4 portrait, points
+  const pageHeight = 841.89;
+  const margin = 18;
+  const pageIds = images.map((_, i) => 3 + i * 3);
+  beginObject(1, '<< /Type /Catalog /Pages 2 0 R >>');
+  beginObject(2, `<< /Type /Pages /Count ${images.length} /Kids [${pageIds.map(id => `${id} 0 R`).join(' ')}] >>`);
+
+  images.forEach((image, index) => {
+    const pageId = 3 + index * 3;
+    const imageId = pageId + 1;
+    const contentId = pageId + 2;
+    const scale = Math.min((pageWidth - margin * 2) / image.width, (pageHeight - margin * 2) / image.height);
+    const drawWidth = image.width * scale;
+    const drawHeight = image.height * scale;
+    const x = (pageWidth - drawWidth) / 2;
+    const y = (pageHeight - drawHeight) / 2;
+    const content = `q\n${drawWidth.toFixed(3)} 0 0 ${drawHeight.toFixed(3)} ${x.toFixed(3)} ${y.toFixed(3)} cm\n/Im0 Do\nQ\n`;
+    const contentBytes = encoder.encode(content);
+    beginObject(pageId,
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageWidth} ${pageHeight}] ` +
+      `/Resources << /XObject << /Im0 ${imageId} 0 R >> >> /Contents ${contentId} 0 R >>`);
+    beginStreamObject(imageId,
+      `<< /Type /XObject /Subtype /Image /Width ${image.width} /Height ${image.height} ` +
+      `/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length __LENGTH__ >>`, image.bytes);
+    beginStreamObject(contentId, '<< /Length __LENGTH__ >>', contentBytes);
+  });
+
+  const xrefOffset = byteLength;
+  const objectCount = 2 + images.length * 3;
+  let xref = `xref\n0 ${objectCount + 1}\n0000000000 65535 f \n`;
+  for (let id = 1; id <= objectCount; id++) {
+    xref += `${String(offsets[id]).padStart(10, '0')} 00000 n \n`;
+  }
+  push(xref);
+  push(`trailer\n<< /Size ${objectCount + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`);
+  return new Blob(chunks, { type: 'application/pdf' });
+}
+
+async function exportMarkedImagesPdf() {
+  const button = $('exportPdfBtn');
+  const exportRecords = getScopedRecords();
+  if (!exportRecords.length) { toast('Phạm vi đang chọn chưa có phiếu để xuất.'); return; }
+  if (button?.disabled) return;
+  const originalLabel = button?.textContent || '↓ Xuất PDF ảnh đã chấm';
+  if (button) { button.disabled = true; button.textContent = 'Đang chuẩn bị PDF…'; }
+  try {
+    const pages = [];
+    let missing = 0;
+    for (let index = 0; index < exportRecords.length; index++) {
+      const record = exportRecords[index];
+      const item = await getImage(record.id);
+      const source = item?.overlay || item?.warped || item?.original;
+      if (!source) { missing++; continue; }
+
+      // Match the image shown in the result viewer: add total/part scores on top
+      // of the stored recognition overlay. Do not change the stored image.
+      const scoredBlob = await addScoreSummaryOverlay(source, record);
+      const page = await imageBlobToPdfJpeg(scoredBlob || source, 0.92);
+      pages.push(page);
+      if (button) button.textContent = `Đang tạo PDF ${index + 1}/${exportRecords.length}…`;
+      if ((index + 1) % 5 === 0) await new Promise(resolve => setTimeout(resolve, 0));
+    }
+
+    if (!pages.length) {
+      toast('Không có ảnh đã chấm trong phạm vi đang chọn.');
+      return;
+    }
+    if (button) button.textContent = `Đang ghép ${pages.length} trang PDF…`;
+    const pdfBlob = buildMarkedImagesPdf(pages);
+    const date = new Date().toISOString().slice(0, 10);
+    downloadBlob(pdfBlob, `Anh_da_cham_${currentScopeLabel()}_${date}.pdf`);
+    toast(`Đã xuất ${pages.length} ảnh thành một file PDF${missing ? ` · bỏ qua ${missing} phiếu thiếu ảnh` : ''}.`);
+  } catch (error) {
+    console.error(error);
+    toast('Không xuất được PDF ảnh đã chấm: ' + (error?.message || 'Lỗi không xác định'));
+  } finally {
+    if (button) { button.disabled = false; button.textContent = originalLabel; }
   }
 }
 
@@ -1996,52 +3411,116 @@ async function restoreLastScan() {
 
 function wireEvents() {
   document.querySelectorAll('.step[data-step]').forEach(el => el.addEventListener('click', () => goToStep(el.dataset.step)));
+  $('toggleScanDiagnosticsBtn').addEventListener('click', () => {
+    const details = $('scanDiagnosticsDetails');
+    const opening = !!details.hidden;
+    details.hidden = !opening;
+    const button = $('toggleScanDiagnosticsBtn');
+    button.setAttribute('aria-expanded', String(opening));
+    button.textContent = opening ? '－ Ẩn trạng thái quét & chất lượng ảnh' : '＋ Hiện trạng thái quét & chất lượng ảnh';
+  });
+  $('toggleResultSummaryBtn').addEventListener('click', () => {
+    const details = $('resultSummaryDetails');
+    const opening = !!details.hidden;
+    details.hidden = !opening;
+    const button = $('toggleResultSummaryBtn');
+    button.setAttribute('aria-expanded', String(opening));
+    button.textContent = opening ? '－ Ẩn thống kê' : '＋ Hiện thống kê';
+  });
   document.querySelectorAll('[data-goto]').forEach(el => el.addEventListener('click', () => goToStep(el.dataset.goto)));
   $('sessionSelect').addEventListener('change', () => switchSession($('sessionSelect').value));
-  $('activeSessionFormSelect').addEventListener('change', () => setActiveSessionFormType($('activeSessionFormSelect').value));
-  $('newSessionSubjectSelect').addEventListener('change', renderNewSessionFields);
+  $('toggleSessionDetailsBtn').addEventListener('click', openSessionDetailsModal);
+  $('createSessionOpenBtn').addEventListener('click', openCreateSessionModal);
   $('createSessionBtn').addEventListener('click', createNewSession);
+  $('closeCreateSessionBtn').addEventListener('click', closeCreateSessionModal);
+  $('cancelCreateSessionBtn').addEventListener('click', closeCreateSessionModal);
+  $('saveSessionDetailsBtn').addEventListener('click', saveSessionDetails);
+  $('closeSessionDetailsBtn').addEventListener('click', closeSessionDetailsModal);
+  $('closeSessionDetailsIconBtn').addEventListener('click', closeSessionDetailsModal);
+  $('deleteSessionBtn').addEventListener('click', async () => {
+    const targetId = sessionDetailsOpenId;
+    await deleteSelectedSession();
+    if (targetId && !sessions.some(item => item.id === targetId)) closeSessionDetailsModal();
+  });
+  $('editSessionSubjectSelect').addEventListener('change', resetSessionEditorToPreset);
+  $('newSessionSubjectSelect').addEventListener('change', renderNewSessionFields);
   $('keyCodeSelect').addEventListener('change', () => changeKeyCode($('keyCodeSelect').value));
   $('addCodeBtn').addEventListener('click', addExamCode);
   $('removeCodeBtn').addEventListener('click', removeExamCode);
   document.querySelectorAll('.key-tab').forEach(el => el.addEventListener('click', () => { keyTab = el.dataset.keytab; renderKeyEditor(); }));
+  $('toggleScoringExceptionsBtn').addEventListener('click', () => {
+    exceptionPanelOpen = !exceptionPanelOpen;
+    $('scoringExceptionsPanel').hidden = !exceptionPanelOpen;
+    $('toggleScoringExceptionsBtn').setAttribute('aria-expanded', String(exceptionPanelOpen));
+    $('toggleScoringExceptionsBtn').textContent = exceptionPanelOpen ? '－ Ẩn thiết lập ngoại lệ chấm điểm' : '＋ Thiết lập ngoại lệ chấm điểm';
+    if (exceptionPanelOpen) renderScoringExceptionEditor();
+  });
+  document.querySelectorAll('.exception-tab').forEach(el => el.addEventListener('click', () => { exceptionTab = el.dataset.exceptionTab; renderScoringExceptionEditor(); }));
+  $('toggleManualAnswerBtn').addEventListener('click', openManualAnswerModal);
+  $('closeManualAnswerBtn').addEventListener('click', () => closeManualAnswerModal(false));
+  $('closeManualAnswerIconBtn').addEventListener('click', () => closeManualAnswerModal(false));
   $('downloadKeyTemplate').addEventListener('click', downloadKeyTemplate);
-  $('keyFileInput').addEventListener('change', e => e.target.files[0] && importAnswerExcel(e.target.files[0]));
+  $('keyFileInput').addEventListener('change', e => {
+    if (e.target.files[0]) importAnswerExcel(e.target.files[0]);
+    e.target.value = '';
+  });
   $('rosterFileInput').addEventListener('change', e => { if (e.target.files[0]) importRosterExcel(e.target.files[0]); e.target.value = ''; });
   $('clearRosterBtn').addEventListener('click', clearRoster);
-  $('saveKeyBtn').addEventListener('click', () => { saveState(); recalculateAll(); toast(`Đã lưu đáp án mã đề ${activeCode}.`); });
+  $('downloadRosterTemplateBtn').addEventListener('click', downloadRosterTemplate);
+  $('saveKeyBtn').addEventListener('click', () => closeManualAnswerModal(true));
   $('startCameraBtn').addEventListener('click', startCamera);
   $('stopCameraBtn').addEventListener('click', stopCamera);
   $('captureBtn').addEventListener('click', () => captureAndScan(false));
   $('autoMode').addEventListener('change', () => {
     stableSince = 0;
     if ($('autoMode').checked) {
-      toast('Đã bật tự động chấm. Khi khớp ít nhất 3/4 góc và ảnh rõ, app sẽ tự chụp.');
+      toast('Đã bật tự động chấm. Khi xác nhận đủ 4/4 góc và ảnh rõ, app sẽ tự chụp.');
     } else {
       toast('Đã tắt tự động chấm. Hãy nhấn “Chụp và chấm” khi phiếu đã vào khung.');
     }
   });
+  $('scanSbdMode').addEventListener('change', () => {
+    try { localStorage.setItem(SCAN_SBD_PREF_KEY, String($('scanSbdMode').checked)); } catch (_) {}
+    lastCameraIdentityRejected = false;
+    autoLocked = false;
+    stableSince = 0;
+    badQualityFrames = 0;
+    resetHTKStability();
+    toast($('scanSbdMode').checked
+      ? 'Đã bật quét SBD. Phiếu phải đọc được đủ 8 số và mã đề 4 số mới được lưu.'
+      : 'Đã tắt quét SBD. Camera chỉ yêu cầu đọc được mã đề 4 số.');
+  });
   $('scanGroupMode').addEventListener('change', () => setScanGroupMode($('scanGroupMode').value, false));
   $('scanGroupValue').addEventListener('input', updateScanGroupValue);
-  $('imageFiles').addEventListener('change', e => { if (e.target.files.length) processImageFiles(e.target.files); e.target.value = ''; });
+  $('scanGroupValue').addEventListener('change', () => rememberScanGroupValue());
+  $('scanGroupValue').addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); rememberScanGroupValue(); $('scanGroupValue').blur(); }
+  });
+  $('scanGroupSavedSelect').addEventListener('change', selectSavedScanGroup);
+  $('deleteScanGroupSavedBtn').addEventListener('click', deleteSelectedSavedScanGroup);
   $('batchFiles').addEventListener('change', e => { if (e.target.files.length) processImageFiles(e.target.files); e.target.value = ''; });
   $('rescoreFiles').addEventListener('change', e => { if (e.target.files.length) processImageFiles(e.target.files, true); e.target.value = ''; });
   $('rescanSavedBtn').addEventListener('click', rescanSavedImages);
   $('exportExcelBtn').addEventListener('click', exportExcel);
+  $('exportRosterExcelBtn').addEventListener('click', exportExcelByRoster);
   $('exportImagesBtn').addEventListener('click', () => exportImages('both'));
   $('exportOriginalsBtn').addEventListener('click', () => exportImages('original'));
   $('exportOverlaysBtn').addEventListener('click', () => exportImages('overlay'));
+  $('exportPdfBtn').addEventListener('click', exportMarkedImagesPdf);
   $('clearResultsBtn').addEventListener('click', clearResults);
   $('resultSearch').addEventListener('input', updateResultsUI);
-  $('resultScopeMode').addEventListener('change', () => { $('resultScopeValue').value = '__all__'; updateResultsUI(); });
-  $('resultScopeValue').addEventListener('change', updateResultsUI);
+  $('resultSessionSelect').addEventListener('change', () => { $('resultGroupSelect').value = '__all__'; refreshScopeChoices(); updateResultsUI(); });
+  $('resultGroupSelect').addEventListener('change', updateResultsUI);
   $('closeEditBtn').addEventListener('click', closeEdit);
   $('closeResultImageBtn').addEventListener('click', closeResultImage);
   $('resultImageModal').addEventListener('click', e => { if (e.target === $('resultImageModal')) closeResultImage(); });
-  document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeResultImage(); closeEdit(); } });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeResultImage(); closeEdit(); if ($('manualAnswerModal').classList.contains('show')) closeManualAnswerModal(false); else if ($('sessionDetailsModal').classList.contains('show')) closeSessionDetailsModal(); else if ($('createSessionModal').classList.contains('show')) closeCreateSessionModal(); } });
   $('cancelEditBtn').addEventListener('click', closeEdit);
   $('saveEditBtn').addEventListener('click', saveEditedRecord);
   $('editModal').addEventListener('click', e => { if (e.target === $('editModal')) closeEdit(); });
+  $('createSessionModal').addEventListener('click', e => { if (e.target === $('createSessionModal')) closeCreateSessionModal(); });
+  $('sessionDetailsModal').addEventListener('click', e => { if (e.target === $('sessionDetailsModal')) closeSessionDetailsModal(); });
+  $('manualAnswerModal').addEventListener('click', e => { if (e.target === $('manualAnswerModal')) closeManualAnswerModal(false); });
   $('helpBtn').addEventListener('click', () => $('helpModal').classList.add('show'));
   $('closeHelpBtn').addEventListener('click', () => $('helpModal').classList.remove('show'));
   $('helpModal').addEventListener('click', e => { if (e.target === $('helpModal')) $('helpModal').classList.remove('show'); });
@@ -2049,6 +3528,7 @@ function wireEvents() {
 
 async function initialize() {
   loadState();
+  loadScanSbdPreference();
   scanGroupMode = scanContext.mode === 'class' ? 'class' : 'room';
   $('scanGroupMode').value = scanGroupMode;
   $('scanGroupValue').value = scanGroupMode === 'room' ? (scanContext.room || '') : (scanContext.className || '');
@@ -2096,7 +3576,7 @@ function setupPWAInstall() {
     deferredInstallPrompt.prompt();
     try {
       const choice = await deferredInstallPrompt.userChoice;
-      if (choice?.outcome === 'accepted') toast('Đã bắt đầu cài TVL-OMR lên màn hình chính.');
+      if (choice?.outcome === 'accepted') toast('Đã bắt đầu cài Chấm TN lên màn hình chính.');
     } catch (err) {
       console.warn('Install prompt:', err);
     }
@@ -2106,7 +3586,7 @@ function setupPWAInstall() {
   window.addEventListener('appinstalled', () => {
     installButton.hidden = true;
     deferredInstallPrompt = null;
-    toast('TVL-OMR đã được cài đặt.');
+    toast('Chấm TN đã được cài đặt.');
   });
   if (window.matchMedia?.('(display-mode: standalone)').matches || window.navigator.standalone === true) {
     installButton.hidden = true;
